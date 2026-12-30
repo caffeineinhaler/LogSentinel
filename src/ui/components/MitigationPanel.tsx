@@ -1,12 +1,14 @@
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { generateMitigations } from '../../engine/mitigate.ts';
+import { checkSelfLockout, generateMitigations } from '../../engine/mitigate.ts';
 import type { IpSummary, MitigationFormat } from '../../engine/types.ts';
 import { CopyIcon, DownloadIcon } from './Icons.tsx';
 import { Toggletip } from './Toggletip.tsx';
 
 interface MitigationPanelProps {
   ipSummaries: IpSummary[];
+  allowlistIps: string[];
   bantimeSec: number;
+  onAllowlistIp: (ip: string) => void;
   onStatusAnnounce: (msg: string) => void;
 }
 
@@ -32,11 +34,39 @@ const FORMAT_TABS: Array<{
     undoHint: 'Undo a temporary ban early: sudo fail2ban-client set sshd unbanip <IP>',
   },
   {
+    id: 'cloudflare',
+    label: 'Cloudflare WAF',
+    ext: 'txt',
+    explain: 'Cloudflare Custom WAF rule expression blocking malicious IPs at the CDN edge before traffic reaches your origin server.',
+    undoHint: 'Undo: disable or remove the Custom WAF rule in Cloudflare Security -> WAF.',
+  },
+  {
     id: 'nginx',
     label: 'Nginx Deny',
     ext: 'conf',
     explain: 'Drop-in Nginx config file that immediately returns 403 Forbidden for flagged attacker IPs at the web proxy.',
     undoHint: 'Undo: remove the "deny <IP>;" line and run "sudo nginx -s reload"',
+  },
+  {
+    id: 'htaccess',
+    label: 'Apache .htaccess',
+    ext: 'htaccess',
+    explain: 'Apache 2.4 <RequireAll> directives blocking offending IPs directly in your site directory.',
+    undoHint: 'Undo: remove the corresponding "Require not ip <IP>" line.',
+  },
+  {
+    id: 'remediate_sh',
+    label: 'Safe Fix Script (.sh)',
+    ext: 'remediate.sh',
+    explain: 'Executable Bash script with --dry-run mode and [y/N] interactive confirmation prompt before blocking.',
+    undoHint: 'Download and run the companion Rollback Script (.sh) tab to revert all rules cleanly.',
+  },
+  {
+    id: 'rollback_sh',
+    label: 'Rollback (.sh)',
+    ext: 'rollback.sh',
+    explain: 'One-command Bash script that safely removes all LogSentinel UFW deny rules if anything is blocked by mistake.',
+    undoHint: 'Safe to run repeatedly — skips IPs that are not currently blocked.',
   },
   {
     id: 'iptables',
@@ -49,19 +79,23 @@ const FORMAT_TABS: Array<{
     id: 'json',
     label: 'Blocklist JSON',
     ext: 'json',
-    explain: 'Structured JSON export ready for Cloudflare WAF rules, SIEM webhooks, or automation scripts.',
-    undoHint: 'Review IPs in the JSON blocklist before importing into edge WAF rules.',
+    explain: 'Structured JSON export ready for edge WAF APIs, SIEM webhooks, or automation scripts.',
+    undoHint: 'Review IPs in the JSON blocklist before importing into automated pipelines.',
   },
 ];
 
 export function MitigationPanel({
   ipSummaries,
+  allowlistIps,
   bantimeSec,
+  onAllowlistIp,
   onStatusAnnounce,
 }: MitigationPanelProps) {
   const headingId = useId();
   const baseId = useId();
+  const selfCheckId = useId();
   const [activeFormat, setActiveFormat] = useState<MitigationFormat>('ufw');
+  const [selfIp, setSelfIp] = useState('');
   const [copied, setCopied] = useState(false);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -74,6 +108,11 @@ export function MitigationPanel({
   const recommendedCount = ipSummaries.filter(
     (s) => !s.allowlisted && s.recommendedBan
   ).length;
+
+  const selfCheck = useMemo(
+    () => (selfIp.trim() ? checkSelfLockout(ipSummaries, selfIp, allowlistIps) : null),
+    [ipSummaries, selfIp, allowlistIps]
+  );
 
   const handleTabKeyDown = (idx: number, e: KeyboardEvent<HTMLButtonElement>) => {
     let nextIdx = idx;
@@ -122,26 +161,28 @@ export function MitigationPanel({
       <div className="panel-header">
         <div>
           <div className="kpi-label-row" style={{ gap: '0.4rem' }}>
-            <h2 id={headingId}>4. Actionable Mitigation Generator</h2>
+            <h2 id={headingId}>Firewall &amp; WAF Mitigation Studio</h2>
             <Toggletip label="About generated firewall rules">
               Every IP is validated against strict IPv4/IPv6 syntax before rules are generated, and allowlisted IPs are automatically excluded so trusted hosts are never blocked.
             </Toggletip>
           </div>
           <p className="panel-subtitle">
-            Strict IP-validated defensive rules excluding allowlisted hosts. Ready to copy or export.
+            Strict IP-validated blocklists across UFW, Fail2Ban, Cloudflare WAF, Nginx, Apache, and iptables.
           </p>
         </div>
 
-        <div className="no-print" style={{ display: 'flex', gap: '0.5rem' }}>
-          <button type="button" className="btn btn-sm" onClick={handleCopy}>
-            <CopyIcon />
-            <span>{copied ? 'Copied!' : 'Copy Rules'}</span>
-          </button>
-          <button type="button" className="btn btn-sm btn-primary" onClick={handleDownload}>
-            <DownloadIcon />
-            <span>Download .{activeTabMeta.ext}</span>
-          </button>
-        </div>
+        {recommendedCount > 0 && (
+          <div className="no-print" style={{ display: 'flex', gap: '0.5rem' }}>
+            <button type="button" className="btn btn-sm" onClick={handleCopy}>
+              <CopyIcon />
+              <span>{copied ? 'Copied!' : 'Copy Rules'}</span>
+            </button>
+            <button type="button" className="btn btn-sm btn-primary" onClick={handleDownload}>
+              <DownloadIcon />
+              <span>Download .{activeTabMeta.ext}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="tablist" role="tablist" aria-label="Mitigation export formats">
@@ -178,6 +219,46 @@ export function MitigationPanel({
         </div>
       ) : (
         <>
+          {/* Self-Lockout IP Safety Checker */}
+          <div className="self-check-bar no-print">
+            <label htmlFor={selfCheckId} style={{ fontSize: '0.8rem', fontWeight: 600 }}>
+              Is my own IP safe?
+            </label>
+            <input
+              id={selfCheckId}
+              type="text"
+              className="filter-input mono"
+              style={{ flex: '1 1 200px', minBlockSize: '32px' }}
+              placeholder="Enter your SSH/admin IP (e.g. 203.0.113.15) to verify…"
+              value={selfIp}
+              onChange={(e) => setSelfIp(e.target.value)}
+            />
+            {selfCheck && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                <span
+                  className={
+                    selfCheck.status === 'would_block'
+                      ? 'sev-pill sev-critical'
+                      : selfCheck.valid
+                        ? 'allowlist-tag'
+                        : 'scope-tag'
+                  }
+                >
+                  {selfCheck.message}
+                </span>
+                {selfCheck.status === 'would_block' && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => onAllowlistIp(selfIp.trim())}
+                  >
+                    Allowlist My IP
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="safety-callout">
             <div>
               <strong>Before You Run:</strong> {activeTabMeta.explain} Make sure your own SSH/admin IP is

@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { SAMPLE_DATASETS } from '../../data/samples.ts';
-import type { AnalysisConfig } from '../../engine/types.ts';
+import type { AnalysisConfig, LogSourceInput } from '../../engine/types.ts';
 import { CopyIcon, UploadIcon } from './Icons.tsx';
 
 export type SourceTab = 'demo' | 'upload' | 'paste';
@@ -8,15 +8,18 @@ export type SourceTab = 'demo' | 'upload' | 'paste';
 interface SourceIngestionCardProps {
   activeSampleId: string;
   sourceLabel: string;
-  rawLogs: string;
+  sources: LogSourceInput[];
   config: AnalysisConfig;
   isDragging: boolean;
   streamProgress: number | null;
+  watchingFileName?: string | null;
   warnings: string[];
   onSelectSample: (id: string) => void;
   onRunBenchmark: () => void;
   onRawChange: (text: string) => void;
-  onFileSelected: (file: File) => void;
+  onFilesSelected: (files: File[]) => void;
+  onStartLiveWatch?: () => void;
+  onStopLiveWatch?: () => void;
   onDragState: (dragging: boolean) => void;
   onOpenParams: () => void;
   onStatusAnnounce: (msg: string) => void;
@@ -54,22 +57,25 @@ const QUICK_SAMPLE_LINES = [
 
 const SOURCE_TABS: Array<{ id: SourceTab; label: string }> = [
   { id: 'demo', label: 'Try Demo Scenarios' },
-  { id: 'upload', label: 'Upload Log File' },
+  { id: 'upload', label: 'Upload Logs (.log / .gz)' },
   { id: 'paste', label: 'Paste Logs' },
 ];
 
 export function SourceIngestionCard({
   activeSampleId,
   sourceLabel,
-  rawLogs,
+  sources,
   config,
   isDragging,
   streamProgress,
+  watchingFileName,
   warnings,
   onSelectSample,
   onRunBenchmark,
   onRawChange,
-  onFileSelected,
+  onFilesSelected,
+  onStartLiveWatch,
+  onStopLiveWatch,
   onDragState,
   onOpenParams,
   onStatusAnnounce,
@@ -85,6 +91,7 @@ export function SourceIngestionCard({
   const [copiedCmdIdx, setCopiedCmdIdx] = useState<number | null>(null);
 
   const activeSample = SAMPLE_DATASETS.find((s) => s.id === activeSampleId);
+  const combinedRawText = sources.map((s) => s.content).join('\n');
 
   const handleTabKeyDown = (idx: number, e: KeyboardEvent<HTMLButtonElement>) => {
     let nextIdx = idx;
@@ -99,16 +106,16 @@ export function SourceIngestionCard({
   };
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) onFileSelected(file);
+    const files = Array.from(e.target.files ?? []);
+    if (files.length > 0) onFilesSelected(files);
     e.target.value = '';
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     onDragState(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) onFileSelected(file);
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length > 0) onFilesSelected(files);
   };
 
   const handleCopyCmd = async (cmd: string, idx: number) => {
@@ -130,10 +137,17 @@ export function SourceIngestionCard({
     >
       <div className="panel-header" style={{ marginBlockEnd: 0 }}>
         <div>
-          <h2>1. Load Server Logs or Try a Demo</h2>
+          <h2>Load Server Logs or Explore a Scenario</h2>
           <p className="panel-subtitle">
-            Active source: <strong>{sourceLabel}</strong> &middot;{' '}
+            Active: <strong>{sourceLabel}</strong>
+            {sources.length > 1 && ` (${sources.length} files correlated together)`} &middot;{' '}
             <span className="privacy-pill">Offline in Browser &middot; 0 Bytes Uploaded</span>
+            {watchingFileName && (
+              <>
+                {' '}&middot;{' '}
+                <span className="watch-pill">Live Watching: {watchingFileName}</span>
+              </>
+            )}
           </p>
         </div>
 
@@ -192,7 +206,7 @@ export function SourceIngestionCard({
             </button>
           </div>
           {activeSample && (
-            <p className="panel-subtitle" style={{ marginBlockStart: '0.35rem' }}>
+            <p className="panel-subtitle" style={{ marginBlockStart: '0.2rem' }}>
               {activeSample.description}
             </p>
           )}
@@ -214,10 +228,10 @@ export function SourceIngestionCard({
               <UploadIcon />
               <div style={{ minInlineSize: 0 }}>
                 <div style={{ fontSize: '0.86rem', fontWeight: 600 }}>
-                  Drop Nginx, Apache, SSH <span className="mono">auth.log</span>, UFW, or JSONL files (up to 50 MB)
+                  Drop one or multiple logs (Nginx, SSH, UFW, Cloudflare, AWS ALB, Caddy, or <span className="mono">.log.gz</span>)
                 </div>
                 <div className="panel-subtitle">
-                  Your file is streamed locally in your browser Web Worker. Nothing is sent over the network.
+                  Multi-file drops automatically cross-correlate attackers moving from web to SSH or firewall.
                 </div>
               </div>
             </div>
@@ -227,7 +241,8 @@ export function SourceIngestionCard({
                 ref={fileInputRef}
                 id={fileInputId}
                 type="file"
-                accept=".log,.txt,.jsonl,.json,text/plain"
+                multiple
+                accept=".log,.txt,.jsonl,.json,.gz,text/plain,application/gzip"
                 className="visually-hidden"
                 onChange={handleFileChange}
               />
@@ -236,8 +251,28 @@ export function SourceIngestionCard({
                 className="btn btn-sm btn-primary"
                 onClick={() => fileInputRef.current?.click()}
               >
-                Choose File
+                Choose File(s)
               </button>
+              {watchingFileName ? (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={onStopLiveWatch}
+                >
+                  Stop Live Watch
+                </button>
+              ) : (
+                onStartLiveWatch && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={onStartLiveWatch}
+                    title="Tail a local log file live every 2s (Chromium File System Access API)"
+                  >
+                    Watch Live File
+                  </button>
+                )
+              )}
             </div>
           </div>
 
@@ -269,7 +304,7 @@ export function SourceIngestionCard({
 
       {activeTab === 'paste' && (
         <div role="tabpanel" aria-labelledby={`${baseId}-src-tab-paste`} tabIndex={0} className="source-tab-body">
-          <div className="sample-strip" style={{ marginBlockEnd: '0.45rem' }}>
+          <div className="sample-strip" style={{ marginBlockEnd: '0.35rem' }}>
             <span style={{ fontSize: '0.76rem', color: 'var(--ink-secondary)', fontWeight: 600 }}>
               Insert example line:
             </span>
@@ -278,7 +313,9 @@ export function SourceIngestionCard({
                 key={ex.label}
                 type="button"
                 className="btn btn-sm"
-                onClick={() => onRawChange(rawLogs.trim() ? `${rawLogs.trim()}\n${ex.line}` : ex.line)}
+                onClick={() =>
+                  onRawChange(combinedRawText.trim() ? `${combinedRawText.trim()}\n${ex.line}` : ex.line)
+                }
               >
                 {ex.label}
               </button>
@@ -298,10 +335,10 @@ export function SourceIngestionCard({
             <textarea
               id={rawInputId}
               className="raw-editor-area"
-              value={rawLogs}
+              value={combinedRawText}
               onChange={(e) => onRawChange(e.target.value)}
               spellCheck={false}
-              placeholder="Paste Nginx access logs, SSH auth.log lines, UFW blocks, or JSONL..."
+              placeholder="Paste Nginx, Cloudflare JSON, AWS ALB, Caddy, Apache Error, SSH auth.log, UFW blocks, or journalctl JSON..."
             />
           </div>
         </div>
@@ -310,7 +347,7 @@ export function SourceIngestionCard({
       {streamProgress !== null && (
         <div className="stream-progress-wrap">
           <label htmlFor={streamProgressId} className="panel-subtitle tabular">
-            Streaming log file ({streamProgress}%)…
+            Streaming &amp; decompressing log file(s) ({streamProgress}%)…
           </label>
           <progress
             id={streamProgressId}

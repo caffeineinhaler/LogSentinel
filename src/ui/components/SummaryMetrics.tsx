@@ -20,6 +20,12 @@ const FORMAT_LABEL: Record<AnalysisSummary['detectedFormat'], string> = {
   ssh_auth: 'OpenSSH / auth.log',
   ufw: 'UFW Firewall Log',
   jsonl: 'Structured JSONL',
+  cloudflare: 'Cloudflare Logpush',
+  aws_alb: 'AWS ALB Access Log',
+  caddy: 'Caddy JSON Log',
+  apache_error: 'Apache Error Log',
+  journald: 'systemd journald',
+  custom_mapper: 'Custom Token Map',
   mixed: 'Mixed (Multi-Source)',
   unknown: 'Unrecognized Format',
 };
@@ -56,15 +62,15 @@ export function SummaryMetrics({
         </span>
         <span className="kpi-meta tabular">
           {FORMAT_LABEL[summary.detectedFormat]} &middot; {summary.parsedLines.toLocaleString()} /{' '}
-          {summary.totalLines.toLocaleString()} lines parsed
+          {summary.totalLines.toLocaleString()} lines
         </span>
       </article>
 
       <article className="kpi-card">
         <div className="kpi-label-row">
-          <span className="kpi-label">Active Threats (Click to Filter)</span>
+          <span className="kpi-label">Active Threats (Click to Inspect)</span>
           <Toggletip label="How threat severity works">
-            Critical/High alerts highlight urgent risks (like SQLi returning HTTP 200/500 or SSH brute force). Click any severity chip to filter the findings table.
+            Critical/High alerts highlight urgent risks (like SQLi returning HTTP 200/500 or SSH brute force). Click any severity chip to jump directly to matching findings.
           </Toggletip>
         </div>
         <span className="kpi-value tabular">{summary.totalThreats.toLocaleString()}</span>
@@ -100,7 +106,7 @@ export function SummaryMetrics({
         </span>
         <span className="kpi-meta tabular">
           {summary.recommendedBans} exceed ban threshold &middot; {summary.allowlistedEvents}{' '}
-          allowlisted events
+          allowlisted
         </span>
       </article>
 

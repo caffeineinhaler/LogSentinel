@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { isUrgentFinding } from '../../engine/analyzer.ts';
 import {
   ALL_CATEGORIES,
   CATEGORY_DISPLAY_NAMES,
@@ -25,11 +26,18 @@ interface FindingsTableProps {
   onClearBucket: () => void;
   malformedLines: number;
   unparsedSamples: UnparsedLineSample[];
+  sourceFiles: string[];
+  urgentOnly: boolean;
+  onUrgentOnlyChange: (urgent: boolean) => void;
   ipFilter: string;
   onIpFilterChange: (ip: string) => void;
   severityFilter: 'all' | Severity;
   onSeverityFilterChange: (sev: 'all' | Severity) => void;
   onToggleAllowlist: (ip: string) => void;
+  onSuppressPath: (path: string) => void;
+  onSuppressRule: (ruleId: string) => void;
+  onInspectIpDossier: (ip: string) => void;
+  onOpenFormatMapper: () => void;
   onStatusAnnounce: (msg: string) => void;
 }
 
@@ -70,23 +78,33 @@ export function FindingsTable({
   onClearBucket,
   malformedLines,
   unparsedSamples,
+  sourceFiles,
+  urgentOnly,
+  onUrgentOnlyChange,
   ipFilter,
   onIpFilterChange,
   severityFilter,
   onSeverityFilterChange,
   onToggleAllowlist,
+  onSuppressPath,
+  onSuppressRule,
+  onInspectIpDossier,
+  onOpenFormatMapper,
   onStatusAnnounce,
 }: FindingsTableProps) {
   const headingId = useId();
   const searchId = useId();
   const sevSelectId = useId();
   const catSelectId = useId();
+  const fileSelectId = useId();
+  const urgentId = useId();
   const allowId = useId();
   const dialogHeadingId = useId();
   const unparsedHeadingId = useId();
 
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ThreatCategory>('all');
+  const [sourceFileFilter, setSourceFileFilter] = useState<string>('all');
   const [showAllowlisted, setShowAllowlisted] = useState(false);
 
   const [sortKey, setSortKey] = useState<SortKey>('severity');
@@ -121,6 +139,8 @@ export function FindingsTable({
     const needle = search.trim().toLowerCase();
     const filtered = findings.filter((f) => {
       if (!showAllowlisted && f.allowlisted) return false;
+      if (urgentOnly && !isUrgentFinding(f)) return false;
+      if (sourceFileFilter !== 'all' && f.sourceFile !== sourceFileFilter) return false;
       if (ipFilter && f.sourceIp !== ipFilter) return false;
       if (activeBucket) {
         if (
@@ -135,7 +155,7 @@ export function FindingsTable({
       if (categoryFilter !== 'all' && f.category !== categoryFilter) return false;
       if (needle) {
         const hay =
-          `${f.sourceIp} ${f.ruleName} ${f.ruleId} ${f.mitreId} ${f.plainSummary} ${f.evidence} ${f.rawSnippet}`.toLowerCase();
+          `${f.sourceIp} ${f.sourceFile ?? ''} ${f.ruleName} ${f.ruleId} ${f.mitreId} ${f.plainSummary} ${f.evidence} ${f.rawSnippet}`.toLowerCase();
         if (!hay.includes(needle)) return false;
       }
       return true;
@@ -167,6 +187,8 @@ export function FindingsTable({
   }, [
     findings,
     showAllowlisted,
+    urgentOnly,
+    sourceFileFilter,
     ipFilter,
     activeBucket,
     severityFilter,
@@ -188,11 +210,18 @@ export function FindingsTable({
     Boolean(ipFilter) ||
     Boolean(activeBucket) ||
     Boolean(search) ||
+    urgentOnly ||
+    sourceFileFilter !== 'all' ||
     severityFilter !== 'all' ||
     categoryFilter !== 'all';
 
   return (
-    <section id="findings-section" className="panel isolated-section" aria-labelledby={headingId}>
+    <section
+      id="findings-section"
+      data-tour="findings"
+      className="panel isolated-section"
+      aria-labelledby={headingId}
+    >
       <div className="panel-header">
         <div>
           <div className="kpi-label-row" style={{ gap: '0.4rem' }}>
@@ -211,6 +240,15 @@ export function FindingsTable({
         </div>
 
         <div className="header-actions no-print">
+          {unparsedSamples.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={onOpenFormatMapper}
+            >
+              Visual Format Mapper
+            </button>
+          )}
           {malformedLines > 0 && (
             <button
               type="button"
@@ -228,6 +266,8 @@ export function FindingsTable({
                 onIpFilterChange('');
                 onClearBucket();
                 setSearch('');
+                onUrgentOnlyChange(false);
+                setSourceFileFilter('all');
                 onSeverityFilterChange('all');
                 setCategoryFilter('all');
               }}
@@ -283,6 +323,37 @@ export function FindingsTable({
             </option>
           ))}
         </select>
+
+        {sourceFiles.length > 1 && (
+          <>
+            <label htmlFor={fileSelectId} className="visually-hidden">
+              Filter by source log file
+            </label>
+            <select
+              id={fileSelectId}
+              className="filter-select"
+              value={sourceFileFilter}
+              onChange={(e) => setSourceFileFilter(e.target.value)}
+            >
+              <option value="all">All Files ({sourceFiles.length})</option>
+              {sourceFiles.map((file) => (
+                <option key={file} value={file}>
+                  {file}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+
+        <label htmlFor={urgentId} className="checkbox-card" style={{ padding: '0.4rem 0.65rem' }}>
+          <input
+            id={urgentId}
+            type="checkbox"
+            checked={urgentOnly}
+            onChange={(e) => onUrgentOnlyChange(e.target.checked)}
+          />
+          <span>Urgent only</span>
+        </label>
 
         <label htmlFor={allowId} className="checkbox-card" style={{ padding: '0.4rem 0.65rem' }}>
           <input
@@ -399,12 +470,23 @@ export function FindingsTable({
               </div>
                     </td>
                     <td>
-                      <div className="mono">{f.sourceIp}</div>
-                      {viewMode === 'soc' && (
-                        <div className="meta-badges">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost mono"
+                        style={{ padding: '0.1rem 0.25rem', textAlign: 'start' }}
+                        onClick={() => onInspectIpDossier(f.sourceIp)}
+                        title="Open Kill-Chain Dossier for this IP"
+                      >
+                        {f.sourceIp}
+                      </button>
+                      <div className="meta-badges">
+                        {viewMode === 'soc' && (
                           <span className="scope-tag">{IP_SCOPE_LABEL[f.ipScope]}</span>
-                        </div>
-                      )}
+                        )}
+                        {f.sourceFile && sourceFiles.length > 1 && (
+                          <span className="scope-tag mono">{f.sourceFile}</span>
+                        )}
+                      </div>
                     </td>
                     <td>
                       <div style={{ fontWeight: 600 }}>{f.ruleName}</div>
@@ -566,17 +648,52 @@ export function FindingsTable({
 
             <div className="dialog-foot">
               {inspectedFinding.sourceIp !== 'local' && (
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      const ip = inspectedFinding.sourceIp;
+                      setInspectedFinding(null);
+                      onInspectIpDossier(ip);
+                    }}
+                  >
+                    Open Kill-Chain
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      onToggleAllowlist(inspectedFinding.sourceIp);
+                      setInspectedFinding(null);
+                    }}
+                  >
+                    {inspectedFinding.allowlisted ? 'Remove from Allowlist' : 'Allowlist Source IP'}
+                  </button>
+                </>
+              )}
+              {inspectedFinding.requestPath && (
                 <button
                   type="button"
                   className="btn"
                   onClick={() => {
-                    onToggleAllowlist(inspectedFinding.sourceIp);
+                    onSuppressPath(inspectedFinding.requestPath!);
                     setInspectedFinding(null);
                   }}
                 >
-                  {inspectedFinding.allowlisted ? 'Remove from Allowlist' : 'Allowlist Source IP'}
+                  Ignore Path
                 </button>
               )}
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  onSuppressRule(inspectedFinding.ruleId);
+                  setInspectedFinding(null);
+                }}
+              >
+                Mute Rule ({inspectedFinding.ruleId})
+              </button>
               <button
                 type="button"
                 className="btn btn-primary"
@@ -625,6 +742,18 @@ export function FindingsTable({
             </pre>
           </div>
           <div className="dialog-foot">
+            {unparsedSamples.length > 0 && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setUnparsedOpen(false);
+                  onOpenFormatMapper();
+                }}
+              >
+                Launch Visual Format Mapper
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-primary"

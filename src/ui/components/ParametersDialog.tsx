@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { analyzeLogs } from '../../engine/analyzer.ts';
+import { analyzeLogSources } from '../../engine/analyzer.ts';
 import {
   ALL_CATEGORIES,
   CATEGORY_DISPLAY_NAMES,
@@ -17,6 +17,7 @@ import type {
   CustomRule,
   CustomRuleTarget,
   LogFormat,
+  LogSourceInput,
   Severity,
 } from '../../engine/types.ts';
 import { HighlightSnippet } from './HighlightSnippet.tsx';
@@ -24,7 +25,7 @@ import { HighlightSnippet } from './HighlightSnippet.tsx';
 interface ParametersDialogProps {
   open: boolean;
   config: AnalysisConfig;
-  rawLogs: string;
+  sources: LogSourceInput[];
   currentThreats: number;
   currentBans: number;
   onClose: () => void;
@@ -40,7 +41,7 @@ function sliderProgressStyle(val: number, min: number, max: number): CSSProperti
 export function ParametersDialog({
   open,
   config,
-  rawLogs,
+  sources,
   currentThreats,
   currentBans,
   onClose,
@@ -53,6 +54,12 @@ export function ParametersDialog({
 
   const [draft, setDraft] = useState<AnalysisConfig>(config);
   const [allowlistText, setAllowlistText] = useState(config.allowlistIps.join(', '));
+  const [suppressedPathsText, setSuppressedPathsText] = useState(
+    config.suppressedPaths.join(', ')
+  );
+  const [suppressedRulesText, setSuppressedRulesText] = useState(
+    config.suppressedRuleIds.join(', ')
+  );
   const [newRuleName, setNewRuleName] = useState('');
   const [newRulePattern, setNewRulePattern] = useState('');
   const [newRuleSeverity, setNewRuleSeverity] = useState<Severity>('high');
@@ -66,6 +73,8 @@ export function ParametersDialog({
     if (open) {
       setDraft(config);
       setAllowlistText(config.allowlistIps.join(', '));
+      setSuppressedPathsText(config.suppressedPaths.join(', '));
+      setSuppressedRulesText(config.suppressedRuleIds.join(', '));
       setRuleError(null);
       dialogRef.current?.showModal();
     } else if (dialogRef.current?.open) {
@@ -79,27 +88,34 @@ export function ParametersDialog({
   };
 
   const commitDraft = (nextDraft = draft): AnalysisConfig => {
-    const allowlistIps = allowlistText
-      .split(/[,\n]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    return normalizeConfig({ ...nextDraft, allowlistIps });
+    const splitList = (text: string) =>
+      text
+        .split(/[,\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    return normalizeConfig({
+      ...nextDraft,
+      allowlistIps: splitList(allowlistText),
+      suppressedPaths: splitList(suppressedPathsText),
+      suppressedRuleIds: splitList(suppressedRulesText),
+    });
   };
+
+  const totalSourceChars = useMemo(
+    () => sources.reduce((sum, s) => sum + s.content.length, 0),
+    [sources]
+  );
 
   // Live impact preview for fast feedback before hitting Apply (capped to 250 KB for instant UI)
   const impactPreview = useMemo(() => {
-    if (!open || rawLogs.length > 250_000) return null;
-    const allowlistIps = allowlistText
-      .split(/[,\n]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const candidate = normalizeConfig({ ...draft, allowlistIps });
-    const res = analyzeLogs(rawLogs, candidate);
+    if (!open || totalSourceChars > 250_000) return null;
+    const candidate = commitDraft(draft);
+    const res = analyzeLogSources(sources, candidate);
     return {
       threats: res.summary.totalThreats,
       bans: res.summary.recommendedBans,
     };
-  }, [open, rawLogs, draft, allowlistText]);
+  }, [open, sources, totalSourceChars, draft, allowlistText, suppressedPathsText, suppressedRulesText]);
 
   // Live regex sandbox tester for custom pattern authoring
   const sandboxResult = useMemo(() => {
@@ -248,6 +264,8 @@ export function ParametersDialog({
                 onClick={() => {
                   setDraft(DEFAULT_CONFIG);
                   setAllowlistText(DEFAULT_CONFIG.allowlistIps.join(', '));
+                  setSuppressedPathsText('');
+                  setSuppressedRulesText('');
                 }}
               >
                 Reset Defaults
@@ -270,11 +288,19 @@ export function ParametersDialog({
                     setDraft({ ...draft, format: e.target.value as LogFormat })
                   }
                 >
-                  <option value="auto">Auto-Detect (Nginx + SSH + UFW + JSONL)</option>
+                  <option value="auto">
+                    Auto-Detect (Nginx, Cloudflare, ALB, Caddy, SSH, UFW, journald, JSONL)
+                  </option>
                   <option value="nginx">Nginx / Apache Combined</option>
+                  <option value="cloudflare">Cloudflare Logpush JSON</option>
+                  <option value="aws_alb">AWS ALB Access Log</option>
+                  <option value="caddy">Caddy Structured JSON</option>
                   <option value="ssh_auth">OpenSSH / syslog auth.log</option>
                   <option value="ufw">UFW Firewall Kernel Log</option>
-                  <option value="jsonl">Structured JSON Lines</option>
+                  <option value="apache_error">Apache Error Log</option>
+                  <option value="journald">systemd / journald Logs</option>
+                  <option value="jsonl">Generic Structured JSON Lines</option>
+                  <option value="custom_mapper">Custom Visual Token Mapping</option>
                 </select>
               </div>
 
@@ -460,24 +486,78 @@ export function ParametersDialog({
                   }
                 />
               </div>
+
+              <div className="field-group">
+                <label htmlFor={`${baseId}-idor`}>IDOR Enumeration Threshold</label>
+                <input
+                  id={`${baseId}-idor`}
+                  type="number"
+                  min={2}
+                  max={500}
+                  className="filter-input tabular"
+                  value={draft.idorThreshold}
+                  onChange={(e) =>
+                    setDraft({ ...draft, idorThreshold: Number(e.target.value) })
+                  }
+                />
+                <span className="field-hint">
+                  Sequential object IDs scraped by one IP inside burst window.
+                </span>
+              </div>
             </div>
           </div>
 
-          <div className="field-group">
-            <label htmlFor={`${baseId}-allowlist`}>
-              Trusted IP / IPv4 CIDR Allowlist (comma or newline separated)
-            </label>
-            <input
-              id={`${baseId}-allowlist`}
-              type="text"
-              className="filter-input mono"
-              value={allowlistText}
-              onChange={(e) => setAllowlistText(e.target.value)}
-              placeholder="127.0.0.1, ::1, 10.0.0.0/8"
-            />
-            <span className="field-hint">
-              Allowlisted sources stay excluded from active threats and firewall blocklists.
-            </span>
+          <div className="param-grid">
+            <div className="field-group">
+              <label htmlFor={`${baseId}-allowlist`}>
+                Trusted IP / IPv4 CIDR Allowlist (comma or newline separated)
+              </label>
+              <input
+                id={`${baseId}-allowlist`}
+                type="text"
+                className="filter-input mono"
+                value={allowlistText}
+                onChange={(e) => setAllowlistText(e.target.value)}
+                placeholder="127.0.0.1, ::1, 10.0.0.0/8"
+              />
+              <span className="field-hint">
+                Allowlisted sources stay excluded from active threats and firewall blocklists.
+              </span>
+            </div>
+
+            <div className="field-group">
+              <label htmlFor={`${baseId}-supp-paths`}>
+                Suppressed Paths (false-positive allowlist)
+              </label>
+              <input
+                id={`${baseId}-supp-paths`}
+                type="text"
+                className="filter-input mono"
+                value={suppressedPathsText}
+                onChange={(e) => setSuppressedPathsText(e.target.value)}
+                placeholder="/healthcheck, /api/internal/metrics"
+              />
+              <span className="field-hint">
+                URL path prefixes ignored by signature rules.
+              </span>
+            </div>
+
+            <div className="field-group">
+              <label htmlFor={`${baseId}-supp-rules`}>
+                Muted Rule IDs (comma separated)
+              </label>
+              <input
+                id={`${baseId}-supp-rules`}
+                type="text"
+                className="filter-input mono"
+                value={suppressedRulesText}
+                onChange={(e) => setSuppressedRulesText(e.target.value)}
+                placeholder="RECON-001, METH-001"
+              />
+              <span className="field-hint">
+                Specific rule IDs muted across all files.
+              </span>
+            </div>
           </div>
 
           <div>

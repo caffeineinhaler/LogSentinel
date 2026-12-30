@@ -3,25 +3,40 @@ import { DownloadIcon, ShieldIcon, SlidersIcon } from './Icons.tsx';
 import { ThemeToggle } from './ThemeToggle.tsx';
 
 export type ViewMode = 'guided' | 'soc';
+export type WorkspaceTab = 'overview' | 'investigate' | 'respond';
 
 interface HeaderBarProps {
+  workspaceTab: WorkspaceTab;
+  onWorkspaceTabChange: (tab: WorkspaceTab) => void;
+  threatCount: number;
+  banCount: number;
   viewMode: ViewMode;
   onViewModeChange: (mode: ViewMode) => void;
   customParamCount: number;
   onOpenParams: () => void;
+  onOpenCommandPalette?: () => void;
   onStartTour: () => void;
   onDownloadMarkdown: () => void;
+  onDownloadSarif: () => void;
+  onDownloadRedacted: () => void;
   onDownloadReport: () => void;
   onPrintPdf: () => void;
 }
 
 export function HeaderBar({
+  workspaceTab,
+  onWorkspaceTabChange,
+  threatCount,
+  banCount,
   viewMode,
   onViewModeChange,
   customParamCount,
   onOpenParams,
+  onOpenCommandPalette,
   onStartTour,
   onDownloadMarkdown,
+  onDownloadSarif,
+  onDownloadRedacted,
   onDownloadReport,
   onPrintPdf,
 }: HeaderBarProps) {
@@ -54,14 +69,45 @@ export function HeaderBar({
   return (
     <header className="app-header">
       <div className="app-header-inner">
-        <div className="brand">
-          <div className="brand-mark">
-            <ShieldIcon />
+        <div className="brand-nav-group">
+          <div className="brand">
+            <div className="brand-mark">
+              <ShieldIcon />
+            </div>
+            <div className="brand-text">
+              <h1>LogSentinel</h1>
+              <p>Security Log Studio</p>
+            </div>
           </div>
-          <div className="brand-text">
-            <h1>LogSentinel</h1>
-            <p>Private Client-Side Mini-SIEM &amp; Threat Correlator</p>
-          </div>
+
+          <nav className="workspace-nav no-print" aria-label="Workspace views">
+            <button
+              type="button"
+              className="workspace-link"
+              aria-current={workspaceTab === 'overview' ? 'page' : undefined}
+              onClick={() => onWorkspaceTabChange('overview')}
+            >
+              Overview
+            </button>
+            <button
+              type="button"
+              className="workspace-link"
+              aria-current={workspaceTab === 'investigate' ? 'page' : undefined}
+              onClick={() => onWorkspaceTabChange('investigate')}
+            >
+              <span>Investigate</span>
+              {threatCount > 0 && <span className="nav-count tabular">{threatCount}</span>}
+            </button>
+            <button
+              type="button"
+              className="workspace-link"
+              aria-current={workspaceTab === 'respond' ? 'page' : undefined}
+              onClick={() => onWorkspaceTabChange('respond')}
+            >
+              <span>Respond &amp; History</span>
+              {banCount > 0 && <span className="nav-count tabular">{banCount}</span>}
+            </button>
+          </nav>
         </div>
 
         <div className="header-actions no-print">
@@ -88,6 +134,18 @@ export function HeaderBar({
             Take 30s Tour
           </button>
 
+          {onOpenCommandPalette && (
+            <button
+              type="button"
+              className="btn btn-sm mono"
+              aria-label="Open quick command palette (Ctrl+K or Cmd+K)"
+              title="Quick Command Palette (Cmd+K / Ctrl+K)"
+              onClick={onOpenCommandPalette}
+            >
+              &#8984;K
+            </button>
+          )}
+
           <button type="button" className="btn btn-sm" onClick={onOpenParams}>
             <SlidersIcon />
             <span>Parameters</span>
@@ -98,7 +156,6 @@ export function HeaderBar({
             )}
           </button>
 
-          {/* Compact Export Dropdown Button-Group */}
           <div ref={exportWrapRef} className="dropdown-wrap">
             <button
               ref={exportBtnRef}
@@ -142,6 +199,28 @@ export function HeaderBar({
                 >
                   <strong>Print / Save as PDF</strong>
                   <span>Clean report layout without UI clutter</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setExportOpen(false);
+                    onDownloadSarif();
+                  }}
+                >
+                  <strong>SARIF v2.1 Security Report (.sarif)</strong>
+                  <span>Standard GitHub / SIEM scan format</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setExportOpen(false);
+                    onDownloadRedacted();
+                  }}
+                >
+                  <strong>Redacted Safe Log (.log)</strong>
+                  <span>Anonymizes public IPs &amp; secret tokens</span>
                 </button>
                 <button
                   type="button"

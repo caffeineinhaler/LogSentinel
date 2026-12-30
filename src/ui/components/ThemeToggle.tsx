@@ -107,6 +107,26 @@ function applyAppearance(mode: SchemeMode, palette: PaletteId): void {
   }
 }
 
+export function setGlobalAppearance(
+  nextMode?: SchemeMode,
+  nextPalette?: PaletteId
+): void {
+  try {
+    if (nextMode !== undefined) {
+      if (nextMode === 'system') localStorage.removeItem(SCHEME_KEY);
+      else localStorage.setItem(SCHEME_KEY, nextMode);
+    }
+    if (nextPalette !== undefined) {
+      if (nextPalette === 'cupertino') localStorage.removeItem(PALETTE_KEY);
+      else localStorage.setItem(PALETTE_KEY, nextPalette);
+    }
+  } catch {
+    // Non-fatal
+  }
+  applyAppearance(nextMode ?? readStoredScheme(), nextPalette ?? readStoredPalette());
+  window.dispatchEvent(new Event('logsentinel:appearance-sync'));
+}
+
 export function ThemeToggle() {
   const [mode, setMode] = useState<SchemeMode>(() => readStoredScheme());
   const [palette, setPalette] = useState<PaletteId>(() => readStoredPalette());
@@ -132,11 +152,17 @@ export function ThemeToggle() {
       if (e.key === SCHEME_KEY) setMode(readStoredScheme());
       if (e.key === PALETTE_KEY) setPalette(readStoredPalette());
     };
+    const handleSync = () => {
+      setMode(readStoredScheme());
+      setPalette(readStoredPalette());
+    };
     window.addEventListener('storage', handleStorage);
+    window.addEventListener('logsentinel:appearance-sync', handleSync);
 
     return () => {
       mq.removeEventListener('change', handleMediaChange);
       window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('logsentinel:appearance-sync', handleSync);
     };
   }, []);
 

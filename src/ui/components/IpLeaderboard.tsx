@@ -7,6 +7,7 @@ interface IpLeaderboardProps {
   autoBanScore: number;
   selectedIp: string;
   onSelectIp: (ip: string) => void;
+  onOpenDossier: (summary: IpSummary) => void;
   onToggleAllowlist: (ip: string) => void;
 }
 
@@ -15,6 +16,7 @@ export function IpLeaderboard({
   autoBanScore,
   selectedIp,
   onSelectIp,
+  onOpenDossier,
   onToggleAllowlist,
 }: IpLeaderboardProps) {
   const titleId = useId();
@@ -71,8 +73,10 @@ export function IpLeaderboard({
                     >
                       {item.ip}
                     </button>
-                    {item.ipScope && (
-                      <span className="scope-tag">{IP_SCOPE_LABEL[item.ipScope]}</span>
+                    {(item.ipIntel || item.ipScope) && (
+                      <span className="scope-tag">
+                        {item.ipIntel ?? (item.ipScope ? IP_SCOPE_LABEL[item.ipScope] : '')}
+                      </span>
                     )}
                   </div>
 
@@ -90,15 +94,24 @@ export function IpLeaderboard({
                 <div className="ip-row-meta">
                   <span className="tabular">
                     {item.threatCount} threats &middot; {item.totalEvents} events
-                    {item.recommendedBan ? ' · Ban Recommended' : ''}
+                    {item.recommendedBan ? ' · Ban' : ''}
                   </span>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost no-print"
-                    onClick={() => onToggleAllowlist(item.ip)}
-                  >
-                    {item.allowlisted ? 'Unallowlist' : 'Allowlist'}
-                  </button>
+                  <div style={{ display: 'flex', gap: '0.3rem' }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost no-print"
+                      onClick={() => onOpenDossier(item)}
+                    >
+                      Kill-Chain
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost no-print"
+                      onClick={() => onToggleAllowlist(item.ip)}
+                    >
+                      {item.allowlisted ? 'Unallowlist' : 'Allowlist'}
+                    </button>
+                  </div>
                 </div>
               </li>
             );

@@ -1,7 +1,9 @@
 import { useEffect, useId, useRef } from 'react';
+import type { WorkspaceTab } from './HeaderBar.tsx';
 
 export interface TourStep {
   targetAttr: string;
+  targetTab: WorkspaceTab;
   title: string;
   description: string;
 }
@@ -9,36 +11,48 @@ export interface TourStep {
 export const TOUR_STEPS: TourStep[] = [
   {
     targetAttr: 'source',
-    title: '1. Load Logs or Pick a Demo Scenario',
+    targetTab: 'overview',
+    title: '1. Load Logs, Multi-File Drops, or .gz Archives',
     description:
-      'Start with a built-in attack scenario, drop up to 50 MB of your own Nginx/SSH/UFW logs (processed 100% offline in your browser), or paste raw lines.',
+      'Pick a built-in breach scenario, drop multiple Nginx/Cloudflare/ALB/SSH logs (even .log.gz), or paste raw lines — analyzed 100% offline in your browser.',
   },
   {
     targetAttr: 'narrative',
-    title: '2. Read the Plain-English Brief & Checklist',
+    targetTab: 'overview',
+    title: '2. Read the Hero Verdict & Plain-English Story',
     description:
-      'No security background required: LogSentinel summarizes what happened, highlights which steps to take first, and lets you compare snapshots.',
+      'Start on Overview for a calm executive summary, prioritized response checklist, and live comparison snapshots before diving into raw rows.',
   },
   {
     targetAttr: 'timeline',
-    title: '3. Click Any Spike or Severity Chip to Filter',
+    targetTab: 'overview',
+    title: '3. Click Spikes or Inspect Attacker Kill-Chains',
     description:
-      'Click any bar on the timeline or any severity chip in the summary cards to filter the Findings Explorer down to the exact moment and events.',
+      'Click any timeline bar to jump directly to Findings during that burst, or open an attacker IP Kill-Chain dossier to trace multi-service pivots.',
+  },
+  {
+    targetAttr: 'findings',
+    targetTab: 'investigate',
+    title: '4. Filter Urgency, Mute Noise, or Map Unknown Logs',
+    description:
+      'Use Investigate to isolate Urgent-only hits, filter across uploaded files, mute false-positive paths, or launch the zero-regex Visual Format Mapper.',
   },
   {
     targetAttr: 'mitigation',
-    title: '4. Copy Safe Firewall Rules (With Undo)',
+    targetTab: 'respond',
+    title: '5. Verify Safe Blocking, Check Self-IP & Export SARIF',
     description:
-      'Export verified UFW, Fail2Ban, Nginx, or iptables block rules—complete with IP-injection validation, allowlist exclusions, and clear undo commands.',
+      'Switch to Respond & History to copy UFW/Fail2Ban/Cloudflare rules, test whether your own IP would be blocked, review history, and export SARIF/Markdown/Redacted bundles.',
   },
 ];
 
 interface TourOverlayProps {
   stepIndex: number | null;
   onStepChange: (idx: number | null) => void;
+  onEnsureTab?: (tab: WorkspaceTab) => void;
 }
 
-export function TourOverlay({ stepIndex, onStepChange }: TourOverlayProps) {
+export function TourOverlay({ stepIndex, onStepChange, onEnsureTab }: TourOverlayProps) {
   const titleId = useId();
   const nextBtnRef = useRef<HTMLButtonElement>(null);
 
@@ -51,16 +65,22 @@ export function TourOverlay({ stepIndex, onStepChange }: TourOverlayProps) {
     const step = TOUR_STEPS[stepIndex];
     if (!step) return;
 
-    const target = document.querySelector(`[data-tour="${step.targetAttr}"]`);
-    if (target instanceof HTMLElement) {
-      target.classList.add('tour-highlight');
-      target.scrollIntoView?.({
-        behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-          ? 'auto'
-          : 'smooth',
-        block: 'center',
-      });
-    }
+    onEnsureTab?.(step.targetTab);
+
+    let activeTarget: HTMLElement | null = null;
+    const timer = setTimeout(() => {
+      const target = document.querySelector(`[data-tour="${step.targetAttr}"]`);
+      if (target instanceof HTMLElement) {
+        activeTarget = target;
+        target.classList.add('tour-highlight');
+        target.scrollIntoView?.({
+          behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+            ? 'auto'
+            : 'smooth',
+          block: 'center',
+        });
+      }
+    }, 24);
 
     nextBtnRef.current?.focus();
 
@@ -69,10 +89,11 @@ export function TourOverlay({ stepIndex, onStepChange }: TourOverlayProps) {
     };
     document.addEventListener('keydown', handleEsc);
     return () => {
+      clearTimeout(timer);
       document.removeEventListener('keydown', handleEsc);
-      target?.classList.remove('tour-highlight');
+      activeTarget?.classList.remove('tour-highlight');
     };
-  }, [stepIndex, onStepChange]);
+  }, [stepIndex, onStepChange, onEnsureTab]);
 
   if (stepIndex === null) return null;
   const step = TOUR_STEPS[stepIndex];
