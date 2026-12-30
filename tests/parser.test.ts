@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseLogs, safeMultiDecode } from '../src/engine/parser.ts';
+import { parseLogs, parseLogSources, safeMultiDecode } from '../src/engine/parser.ts';
 
 describe('safeMultiDecode', () => {
   it('recursively decodes double- and triple-encoded traversal sequences', () => {
@@ -72,5 +72,79 @@ describe('parseLogs', () => {
     const res = parseLogs(big, 'nginx', 250);
     expect(res.truncatedBytes).toBe(true);
     expect(res.parsedLines).toBeLessThan(5);
+  });
+
+  it('parses Cloudflare Logpush, AWS ALB, Caddy JSON, Apache error, and journald formats', () => {
+    const cloudflare = JSON.stringify({
+      ClientIP: '198.51.100.40',
+      EdgeStartTimestamp: '2026-12-30T11:00:00Z',
+      ClientRequestMethod: 'GET',
+      ClientRequestURI: '/api/orders/101',
+      EdgeResponseStatus: 200,
+      ClientRequestUserAgent: 'Mozilla/5.0',
+    });
+    const awsAlb =
+      'https 2026-12-30T11:01:00.000000Z app/prod/123 198.51.100.41:43210 10.0.1.8:80 0.001 0.012 0.000 500 500 200 512 "GET https://api.example.com:443/api/users?id=1\' HTTP/1.1" "sqlmap/1.8" ECDHE TLSv1.3';
+    const caddy = JSON.stringify({
+      ts: 1798628500,
+      request: {
+        remote_ip: '198.51.100.42',
+        method: 'TRACE',
+        uri: '/debug',
+        headers: { 'User-Agent': ['curl/8.5'] },
+      },
+      status: 200,
+    });
+    const apacheErr =
+      '[Wed Dec 30 11:02:00.123456 2026] [php:error] [pid 101] [client 198.51.100.43:55110] PHP Fatal error: Uncaught Exception in /var/www/index.php';
+    const journald = JSON.stringify({
+      __REALTIME_TIMESTAMP: '1798628580000000',
+      MESSAGE: 'Failed password for root from 45.155.205.91 port 40111 ssh2',
+      SYSLOG_IDENTIFIER: 'sshd',
+    });
+
+    expect(parseLogs(cloudflare, 'cloudflare').events[0].format).toBe('cloudflare');
+    expect(parseLogs(awsAlb, 'aws_alb').events[0].status).toBe(500);
+    expect(parseLogs(caddy, 'caddy').events[0].method).toBe('TRACE');
+    expect(parseLogs(apacheErr, 'apache_error').events[0].sourceIp).toBe('198.51.100.43');
+    expect(parseLogs(journald, 'journald').events[0].sshOutcome).toBe('failed');
+  });
+
+  it('tracks sourceFile across multi-file parseLogSources and parses custom_mapper columns', () => {
+    const multi = parseLogSources(
+      [
+        {
+          name: 'custom-gateway.log',
+          content: '2026-12-30T11:05:00Z | 198.51.100.90 | POST | /admin/export | 403',
+        },
+        {
+          name: 'auth.log',
+          content:
+            'Dec 30 11:06:00 bastion sshd[99]: Failed password for admin from 198.51.100.90 port 1002 ssh2',
+        },
+      ],
+      'auto'
+    );
+    expect(multi.sourceFiles).toContain('auth.log');
+
+    const mapped = parseLogs(
+      '2026-12-30T11:05:00Z 198.51.100.90 /secret/dump 403',
+      'custom_mapper',
+      1024 * 1024,
+      2026,
+      {
+        delimiter: 'whitespace',
+        timestampIndex: 0,
+        ipIndex: 1,
+        pathIndex: 2,
+        statusIndex: 3,
+        userIndex: null,
+        messageIndex: null,
+      }
+    );
+    expect(mapped.parsedLines).toBe(1);
+    expect(mapped.events[0].sourceIp).toBe('198.51.100.90');
+    expect(mapped.events[0].path).toBe('/secret/dump');
+    expect(mapped.events[0].status).toBe(403);
   });
 });

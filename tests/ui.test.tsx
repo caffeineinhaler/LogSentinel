@@ -44,7 +44,7 @@ afterEach(() => {
   delete document.documentElement.dataset.palette;
 });
 
-describe('LogSentinel UI interactions, themes & XSS safety', () => {
+describe('LogSentinel UI interactions, 3-view workspace, themes & XSS safety', () => {
   it('renders untrusted XSS payloads strictly as text inside <mark> without script injection', () => {
     const payload = 'GET /search?q=<script>alert(1)</script> HTTP/1.1';
     const { container } = render(
@@ -56,43 +56,70 @@ describe('LogSentinel UI interactions, themes & XSS safety', () => {
     expect(mark?.textContent).toBe('<script>');
   });
 
-  it('switches scenarios, Guided vs SOC view, calm Clean state, Export menu, and mitigation tabs', async () => {
+  it('navigates Overview -> Investigate -> Respond & History, Guided vs SOC view, mitigation tabs & self-lockout', async () => {
     const user = userEvent.setup();
     render(<App />);
 
+    // Overview shows Hero Verdict & Compromise Suspected KPI
     expect(screen.getByText('Compromise Suspected')).toBeInTheDocument();
-    // Guided View displays calm Fix: line without dense MITRE tags
-    expect(screen.getAllByText(/^Fix:/i).length).toBeGreaterThan(0);
+    const overviewBtn = screen.getByRole('button', { name: /^Overview$/i });
+    expect(overviewBtn).toHaveAttribute('aria-current', 'page');
 
-    // Clickable KPI chip filters findings table directly to critical
+    // Clicking KPI Crit chip drills directly into Investigate view filtered to critical
     const critChip = screen.getByRole('button', { name: /3 Crit/i });
     await user.click(critChip);
-    expect(critChip).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /Investigate/i })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByText(/Showing 3 of 26 findings/i)).toBeInTheDocument();
-    await user.click(critChip);
+    // Guided View displays calm Fix: line
+    expect(screen.getAllByText(/^Fix:/i).length).toBeGreaterThan(0);
 
-    // Export dropdown opens cleanly
-    const exportBtn = screen.getByRole('button', { name: /Export/i });
-    await user.click(exportBtn);
-    expect(screen.getByText(/Markdown Incident Brief/i)).toBeInTheDocument();
-    await user.keyboard('{Escape}');
-    expect(screen.queryByText(/Markdown Incident Brief/i)).not.toBeInTheDocument();
-
-    // Healthy Traffic Baseline shows calm clean state without empty firewall code clutter
-    await user.click(screen.getByRole('button', { name: /Healthy Traffic Baseline/i }));
-    expect(await screen.findByText('Clean Baseline')).toBeInTheDocument();
-    expect(screen.getByText(/Everything looks clean/i)).toBeInTheDocument();
-    expect(screen.getByText(/No firewall block rules needed right now/i)).toBeInTheDocument();
-
-    // Cloud SSRF & UFW Sweep shows MITRE tags when switched to SOC Technical view
-    await user.click(screen.getByRole('button', { name: /Cloud SSRF & UFW Sweep/i }));
+    // Clear Investigation filters and toggle SOC Technical view
+    await user.click(screen.getByRole('button', { name: /Show All Findings/i }));
     await user.click(screen.getByRole('button', { name: 'SOC Technical' }));
     expect(screen.getByText('Evidence & Payload')).toBeInTheDocument();
+
+    // Open Respond & History tab, inspect Fail2Ban + Cloudflare WAF + Self-Lockout Checker
+    await user.click(screen.getByRole('button', { name: /Respond & History/i }));
+    expect(screen.getByRole('button', { name: /Respond & History/i })).toHaveAttribute('aria-current', 'page');
 
     const fail2banTab = screen.getByRole('tab', { name: 'Fail2Ban' });
     await user.click(fail2banTab);
     expect(fail2banTab).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByText(/Undo a temporary ban early/i)).toBeInTheDocument();
+
+    const cloudflareTab = screen.getByRole('tab', { name: 'Cloudflare WAF' });
+    await user.click(cloudflareTab);
+    expect(cloudflareTab).toHaveAttribute('aria-selected', 'true');
+
+    const safeScriptTab = screen.getByRole('tab', { name: 'Safe Fix Script (.sh)' });
+    await user.click(safeScriptTab);
+    expect(safeScriptTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText(/Interactive Safe Remediation Script/i)).toBeInTheDocument();
+
+    // Save 2 runs to History and compare deltas cleanly
+    await user.click(screen.getByRole('button', { name: /Save Current Run/i }));
+    await user.click(overviewBtn);
+    await user.click(screen.getByRole('button', { name: /Healthy Traffic Baseline/i }));
+    expect(await screen.findByText('Clean Baseline')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Respond & History/i }));
+    await user.click(screen.getByRole('button', { name: /Save Current Run/i }));
+    const compareBoxes = await screen.findAllByRole('checkbox', {
+      name: /Select .* saved run for comparison/i,
+    });
+    expect(compareBoxes.length).toBeGreaterThanOrEqual(2);
+    await user.click(compareBoxes[0]);
+    await user.click(compareBoxes[1]);
+    expect(await screen.findByText(/Run Comparison:/i)).toBeInTheDocument();
+
+    // Clean baseline also shows clean empty firewall notice
+    expect(screen.getByText(/No firewall block rules needed right now/i)).toBeInTheDocument();
+
+    // Export dropdown opens cleanly with SARIF & Redacted options
+    const exportBtn = screen.getByRole('button', { name: /^Export$/i });
+    await user.click(exportBtn);
+    expect(screen.getByText(/SARIF v2\.1 Security Report/i)).toBeInTheDocument();
+    expect(screen.getByText(/Redacted Safe Log \(\.log\)/i)).toBeInTheDocument();
+    await user.keyboard('{Escape}');
   });
 
   it('switches open-source color palettes and Light/Dark/System modes', async () => {
@@ -118,7 +145,7 @@ describe('LogSentinel UI interactions, themes & XSS safety', () => {
     expect(screen.queryByRole('group', { name: /Open-source color palettes/i })).not.toBeInTheDocument();
   });
 
-  it('supports inline toggletips, 3-step triage checklist, and 4-step interactive tour', async () => {
+  it('supports inline toggletips, 3-step triage checklist, Kill-Chain Dossier, and 5-step multi-tab tour', async () => {
     const user = userEvent.setup();
     render(<App />);
 
@@ -135,13 +162,31 @@ describe('LogSentinel UI interactions, themes & XSS safety', () => {
     await user.click(checklistBoxes[0]);
     expect(screen.getByText('1 / 3 completed')).toBeInTheDocument();
 
+    // Open Attacker Kill-Chain Dossier modal for top flagged IP
+    const dossierBtns = screen.getAllByRole('button', { name: /Kill-Chain/i });
+    await user.click(dossierBtns[0]);
+    expect(await screen.findByText(/Attacker Kill-Chain/i)).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    // 5-step interactive tour spans Overview -> Investigate -> Respond & History
     await user.click(screen.getByRole('button', { name: 'Take 30s Tour' }));
-    expect(screen.getByText('Tour Step 1 of 4')).toBeInTheDocument();
+    expect(screen.getByText('Tour Step 1 of 5')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Next Step' }));
     await user.click(screen.getByRole('button', { name: 'Next Step' }));
     await user.click(screen.getByRole('button', { name: 'Next Step' }));
-    expect(screen.getByText('Tour Step 4 of 4')).toBeInTheDocument();
+    expect(screen.getByText('Tour Step 4 of 5')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Investigate/i })).toHaveAttribute('aria-current', 'page');
+    await user.click(screen.getByRole('button', { name: 'Next Step' }));
+    expect(screen.getByText('Tour Step 5 of 5')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Respond & History/i })).toHaveAttribute('aria-current', 'page');
     await user.click(screen.getByRole('button', { name: 'Finish Tour' }));
     expect(screen.queryByText(/Tour Step/i)).not.toBeInTheDocument();
+
+    // Quick Command Palette via button searches & navigates cleanly
+    await user.click(screen.getByRole('button', { name: /Open quick command palette/i }));
+    const cmdSearch = screen.getByPlaceholderText(/Type a command, view, scenario/i);
+    await user.type(cmdSearch, 'Catppuccin');
+    await user.click(screen.getByRole('option', { name: /Apply Palette: Catppuccin/i }));
+    expect(document.documentElement.dataset.palette).toBe('catppuccin');
   });
 });

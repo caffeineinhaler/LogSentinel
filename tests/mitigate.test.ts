@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isValidIpLiteral } from '../src/engine/config.ts';
-import { generateMitigations } from '../src/engine/mitigate.ts';
+import { checkSelfLockout, generateMitigations } from '../src/engine/mitigate.ts';
 import type { IpSummary } from '../src/engine/types.ts';
 
 describe('mitigation rule generator & IP sanitization', () => {
@@ -64,8 +64,30 @@ describe('mitigation rule generator & IP sanitization', () => {
     const nginx = generateMitigations(summaries, 'nginx');
     expect(nginx).toContain('deny 185.220.101.44;');
 
+    const cloudflare = generateMitigations(summaries, 'cloudflare');
+    expect(cloudflare).toContain('ip.src in {185.220.101.44}');
+
+    const htaccess = generateMitigations(summaries, 'htaccess');
+    expect(htaccess).toContain('Require not ip 185.220.101.44');
+
     const json = JSON.parse(generateMitigations(summaries, 'json'));
     expect(json.totalBlockedIps).toBe(1);
     expect(json.blocklist[0].ip).toBe('185.220.101.44');
+
+    const selfWarning = checkSelfLockout(summaries, '185.220.101.44');
+    expect(selfWarning.valid).toBe(true);
+    expect(selfWarning.status).toBe('would_block');
+
+    const safeCheck = checkSelfLockout(summaries, '127.0.0.1', ['127.0.0.1']);
+    expect(safeCheck.valid).toBe(true);
+    expect(safeCheck.status).toBe('allowlisted');
+
+    const remediate = generateMitigations(summaries, 'remediate_sh');
+    expect(remediate).toContain('#!/usr/bin/env bash');
+    expect(remediate).toContain('--dry-run');
+    expect(remediate).toContain('sudo ufw insert 1 deny from 185.220.101.44');
+
+    const rollback = generateMitigations(summaries, 'rollback_sh');
+    expect(rollback).toContain('sudo ufw delete deny from 185.220.101.44 to any');
   });
 });

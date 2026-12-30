@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeLogs } from '../src/engine/analyzer.ts';
 import { classifyIpScope } from '../src/engine/config.ts';
-import { generateMarkdownReport } from '../src/engine/reportExport.ts';
+import {
+  generateMarkdownReport,
+  generateSarifReport,
+  generateWebhookAlertPayload,
+  redactLogText,
+} from '../src/engine/reportExport.ts';
 
 describe('incident narrative, IP scope & markdown export', () => {
   it('classifies private, loopback, documentation, and public IP scopes offline', () => {
@@ -27,5 +32,20 @@ describe('incident narrative, IP scope & markdown export', () => {
     expect(md).toContain('## Executive Narrative');
     expect(md).toContain('185.220.101.44');
     expect(md).toContain('sudo ufw insert 1 deny from 185.220.101.44');
+
+    const sarif = JSON.parse(generateSarifReport(report));
+    expect(sarif.version).toBe('2.1.0');
+    expect(sarif.runs[0].results.length).toBeGreaterThan(0);
+
+    const webhook = JSON.parse(generateWebhookAlertPayload(report, 'Production Test'));
+    expect(webhook.text).toContain('Production Test');
+    expect(webhook.attachments[0].fields.length).toBeGreaterThanOrEqual(4);
+
+    const redacted = redactLogText(
+      '185.220.101.44 - - [30/Dec/2026:10:00:01 +0000] "GET /login?token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.abc123456&password=hunter2 HTTP/1.1" 200 10'
+    );
+    expect(redacted).not.toContain('185.220.101.44');
+    expect(redacted).not.toContain('hunter2');
+    expect(redacted).toContain('[REDACTED_JWT]');
   });
 });

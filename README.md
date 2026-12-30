@@ -1,147 +1,203 @@
-# LogSentinel — Client-Side Mini-SIEM & Threat Correlator
+# LogSentinel
 
-**LogSentinel** is a fast, configurable, zero-backend security log analyzer built for **SOSC Recruitment Round 3 (Open Innovation)**. It parses Nginx/Apache HTTP access logs, Linux OpenSSH (`auth.log`), Linux UFW firewall logs, and JSONL streams entirely client-side inside a **Web Worker** (with a matching **Node CLI**), translates findings into a plain-English incident story, and generates injection-safe firewall block rules.
+[![CI](https://github.com/caffeineinhaler/LogSentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/caffeineinhaler/LogSentinel/actions/workflows/ci.yml)
+[![Deploy to GitHub Pages](https://github.com/caffeineinhaler/LogSentinel/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/caffeineinhaler/LogSentinel/actions/workflows/deploy-pages.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+**Zero-backend, client-side Mini-SIEM and multi-format log threat correlator** powered by a pure TypeScript engine shared across a browser **Web Worker**, installable **PWA shell**, and **Node.js CLI**.
+
+**Live App:** [https://caffeineinhaler.github.io/LogSentinel/](https://caffeineinhaler.github.io/LogSentinel/)  
+**Repository:** [https://github.com/caffeineinhaler/LogSentinel](https://github.com/caffeineinhaler/LogSentinel)
 
 ---
 
 ## Problem Statement
 
-Developers, student teams, and small server operators routinely expose SSH and web services without a heavy SIEM stack like Splunk or ELK. When triaging suspicious logs, engineers often resort to fragile `grep` one-liners that:
-- Miss **double/triple URL-encoded payloads** (e.g., `%252e%252e%252fetc/passwd`),
-- Fail to correlate **time-windowed brute-force bursts**, **credential stuffing**, **firewall port sweeps**, or **post-brute-force login compromise**,
-- Hide whether an exploit payload was blocked (`403/404`) or actually hit the application (`200/500`), and
-- Force users to upload sensitive logs to untrusted third-party web tools.
+Developers, small infrastructure teams, and student builders frequently expose SSH bastions and web APIs without running heavyweight enterprise SIEM stacks such as Splunk or ELK. Triaging raw access or authentication logs manually with ad-hoc `grep` pipelines suffers from four practical gaps:
 
-**LogSentinel** solves this by running deterministic threat correlation locally in your browser (zero data leaves your machine) and terminal via one shared pure TypeScript engine.
+1. **Multi-encoded obfuscation slips through** regex one-liners (e.g., double-encoded `%252e%252e%252fetc/passwd` traversal).
+2. **Time-windowed campaigns go unseen** across isolated files (brute-force SSH bursts ending in login takeover, sequential IDOR scraping, or attackers pivoting from web scanning to SSH).
+3. **Impact ambiguity wastes triage time** when blocked probes (`403`/`404`) look identical to potential hits (`200`/`500`).
+4. **Privacy exposure** occurs when operators paste sensitive production logs containing real client IPs, JWTs, or session tokens into external hosted tools.
+
+**LogSentinel** eliminates server uploads completely: raw `.log`, `.json`, and `.log.gz` files stream and correlate locally inside your browser CPU (via a dedicated Web Worker) or terminal at zero hosting cost.
 
 ---
 
 ## Approach & Architecture
 
-The core detection pipeline is strictly decoupled from the UI and runtime host so the exact same engine powers:
-1. **Browser Web Worker** ([`src/worker/analyzer.worker.ts`](src/worker/analyzer.worker.ts)) + progressive file streaming (`file.stream()`, up to 50 MB) for non-blocking 60 FPS analysis,
-2. **Node.js CLI** ([`bin/logsentinel.ts`](bin/logsentinel.ts)) for terminal/CI log triage, and
-3. **Automated Vitest Suite** ([`tests/`](tests)) covering both security engine edge cases and React UI interactions.
+The detection pipeline in [`src/engine/`](src/engine) is strictly isolated from browser and terminal I/O so the identical core powers every runtime surface:
 
 ```text
-Raw Logs (.log / .jsonl / stdin / 50MB stream)
+Multi-File Streams (.log / .jsonl / .log.gz / stdin / Chromium Live Watch)
         │
         ▼
-[ parser.ts ]        Auto-detects Nginx, OpenSSH auth.log, UFW [UFW BLOCK], ISO syslog, JSONL + multi-pass decode
+[ parser.ts ]        Auto-detects Nginx/Apache, Cloudflare Logpush, AWS ALB, Caddy JSON,
+                     OpenSSH auth.log, UFW, Apache Error, systemd journald, JSONL,
+                     Custom Visual Token Maps, and multi-pass URL decoding
         │
-        ├──▶ [ rules.ts ]       ReDoS-safe rules (LFI, SQLi, RCE/JNDI, SSRF, XSS, Scanners, Sudo) + HTTP 200/500 boost
-        │
-        ├──▶ [ correlate.ts ]   O(N) sliding-window bursts (SSH Brute-Force, Stuffing, L7 Flood, 4xx Recon, UFW Sweep)
+        ├──▶ [ rules.ts ]       ReDoS-guarded signatures (SQLi, LFI, RCE/JNDI, SSRF, XSS,
+        │                       Secret/JWT Leaks SEC-001, Dangerous Methods, Sudo Escalation)
+        ├──▶ [ correlate.ts ]   O(N) sliding-window correlation (SSH Brute-Force + Login Takeover,
+        │                       Credential Stuffing, Root Password Login, Sequential IDOR,
+        │                       HTTP Flood, UFW Port Sweeps, Cross-Service Pivots) +
+        │                       Statistical Zero-Day Anomaly Math (Shannon Entropy ANOM-001, 5xx ANOM-002)
+        ▼
+[ analyzer.ts / ipIntel.ts ]    Posture Verdict, Plain-English Brief, Offline Tor/Cloud ASN Tags,
+                                Per-IP Kill-Chain Dossier, Interactive Timeline Buckets
         │
         ▼
-[ analyzer.ts ]      Plain-English Incident Narrative, MITRE ATT&CK tags, IP scope, Timeline buckets, Verdict
-        │
-        ▼
-[ mitigate.ts / reportExport.ts ]  IP-validated UFW/Fail2Ban/Nginx/iptables rules + Markdown & Print/PDF briefs
+[ mitigate.ts / reportExport.ts ]
+                                Self-Lockout IP Checker + Validated UFW, Fail2Ban, Cloudflare WAF,
+                                Nginx, .htaccess, Safe Fix/Rollback (.sh), SARIF v2.1, Markdown & Redacted Logs
 ```
 
 ---
 
-## Key Features & Configurable Parameters
+## Key Capabilities
 
-Every threshold and rule is configurable live in the UI (**Parameters & Rules** dialog with paired sliders + live threat/ban impact preview), persisted locally or shared via URL query parameter (`?cfg=...`), exported as JSON, or passed via CLI flags:
-
-| Parameter | Default | Purpose |
-| :--- | :--- | :--- |
-| `format` | `auto` | Force `nginx`, `ssh_auth`, `ufw`, `jsonl`, or `auto` per-line detection |
-| `bruteForceThreshold` | `5` | Failed SSH logins required inside window to trigger alert |
-| `bruteForceWindowSec` | `60` | Sliding correlation window in seconds |
-| `credentialStuffingUniqueUsers` | `4` | Distinct usernames probed by one IP inside window |
-| `burstThreshold` / `burstWindowSec` | `30` / `10s` | HTTP L7 rate-spike detection threshold |
-| `scanner404Threshold` / `scannerWindowSec` | `8` / `60s` | Distinct `401`/`403`/`404` URIs or UFW ports probed |
-| `autoBanScore` | `50` | Minimum IP risk score required to enter generated firewall blocklists |
-| `bantimeSec` | `3600` | Fail2Ban jail ban duration in seconds |
-| `allowlistIps` | `127.0.0.1, ::1` | Trusted exact IPs or IPv4 CIDRs (e.g., `10.0.0.0/8`) excluded from bans |
-| `enabledRules` & `customRules` | All enabled | Toggle categories, load starter templates, and live-test regexes in sandbox |
-
-### User-Friendly UX Highlights
-- **Plain-English Incident Brief & Guided View:** Translates technical alerts into plain sentences, concrete `Fix:` remediation hints, and a 3-step triage checklist—reserving dense MITRE ATT&CK / rule-ID / IP-scope badges for **SOC Technical** view.
-- **6 Open-Source Light & Dark Themes:** Includes **Cupertino**, **GitHub**, **Catppuccin** (Latte/Mocha), **Nord** (Snow/Polar Night), **Tokyo Night** (Day/Night), and **Rosé Pine** (Dawn/Main) with `System / Light / Dark` mode persistence and zero-FOUC loading.
-- **4-Step Interactive Tour & Beginners' Helpers:** Includes `Take 30s Tour`, inline `?` toggletips, copyable *"Where to grab server logs"* Linux commands, and safety/undo instructions before running firewall rules.
-- **Safe Payload Highlighting & Interactive Timeline:** Safely highlights matched attack strings (`<mark>`), maps findings to **MITRE ATT&CK** IDs in SOC view, lets you click any timeline spike or severity chip to filter, and saves baseline snapshots to compare parameter deltas.
-- **One-Click Reports:** Export **Markdown Incident Briefs (`.md`)**, **Print / Save PDF** (`@media print` layout), **JSON reports**, or copyable **UFW / Fail2Ban / Nginx / iptables** rules.
+| Area | Implemented Features |
+| :--- | :--- |
+| **Log Ingestion & Parsing** | Multi-file correlation, browser-native `.log.gz` decompression (`DecompressionStream`), 50 MB streaming guard, 9+ auto-detected formats, zero-regex **Visual Format Mapper**, and Chromium **Live Watch** tailing |
+| **Threat & Anomaly Detection** | Sliding-window SSH compromise detection, credential stuffing, sequential IDOR probing, leaked secrets/JWTs, cross-service IP pivots across files, and zero-day Shannon-entropy + 5xx burst scoring |
+| **Triage Workspace** | Focused 3-view layout (**Overview** · **Investigate** · **Respond & History**), `Urgent Only` impact filter, **Guided View** (`Fix:` hints + 3-step checklist) vs. **SOC Technical** (MITRE ATT&CK + scores), **Attacker Kill-Chain Dossier**, and `⌘K` Command Palette |
+| **Mitigation & Safety** | **Self-Lockout Checker** (warns before blocking your admin IP), path/rule false-positive suppression, **UFW / Fail2Ban / Cloudflare WAF / Nginx / `.htaccess` / iptables**, plus interactive `--dry-run` `remediate.sh` & `rollback.sh` scripts |
+| **Standards, History & Themes** | Private IndexedDB run history with **2-Run Diff Comparison**, **SARIF v2.1**, **Markdown**, **Slack/Discord Webhook JSON**, **Privacy-Redacted `.log`**, Print/PDF, PWA offline caching, and **6 Open-Source Light/Dark Themes** |
 
 ---
 
-## Security & Cross-Browser Engineering
+## Security & Reliability Design
 
-- **Zero Server Exposure:** Logs are analyzed locally in a Web Worker—no API keys, no remote uploads, no SSRF surface.
-- **XSS-Safe Rendering:** Untrusted attack payloads (such as `<script>alert(1)</script>` in web logs) are rendered strictly via React text nodes—zero `innerHTML` or `dangerouslySetInnerHTML`.
-- **Command-Injection Prevention:** Every IP emitted by [`mitigate.ts`](src/engine/mitigate.ts) passes strict `isValidIpLiteral` IPv4/IPv6 validation, preventing crafted log fields (`1.2.3.4; rm -rf /`) from injecting commands into generated UFW/iptables/Fail2Ban scripts.
-- **ReDoS Guardrails:** Built-in rules avoid catastrophic backtracking, and user-authored custom regexes block nested quantifiers and enforce length bounds.
-- **Hardened Deployment Headers ([`vercel.json`](vercel.json)):** Ships hash-based `Content-Security-Policy` (`object-src 'none'`, `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `COOP`, and `CORP`.
-- **Accessible & Cross-Platform UI:** Semantic landmarks, skip link, keyboard-navigable tabs and sortable tables (`Intl.Collator`), native `<dialog>` modals, container queries, native `<progress>` & range sliders, and system-aware `light-dark()` theming with fallbacks across Chrome, Safari, Firefox, and Edge.
+- **Zero External Telemetry or Uploads:** All parsing, analysis, and IndexedDB history stay inside the client origin (`0` external API calls).
+- **XSS-Safe UI:** Untrusted payloads from logs (such as reflected `<script>` strings) render strictly through React text nodes without `innerHTML` or `dangerouslySetInnerHTML`.
+- **Command-Injection Prevention:** Every IP emitted by [`src/engine/mitigate.ts`](src/engine/mitigate.ts) passes strict IPv4/IPv6 syntax validation (`isValidIpLiteral`), rejecting crafted strings such as `1.2.3.4; rm -rf /`.
+- **ReDoS Guardrails:** Custom regex authoring blocks nested quantifiers and caps expression length with live sandbox feedback.
+- **Hardened Static Edge Delivery:** Designed to serve purely static pre-built assets on edge CDNs (GitHub Pages / Cloudflare Pages / Vercel with SHA-256 CSP headers in [`vercel.json`](vercel.json)) so traffic spikes never exhaust server memory or incur compute costs.
+
+---
+
+## Screenshots & CLI Output
+
+### Web Studio (`1280×986` Overview & Remediation Studio + `390×844` Mobile)
+
+| Overview Studio | Respond, Mitigation & Run Diff | Mobile (`390px`) |
+| :---: | :---: | :---: |
+| ![LogSentinel Overview](docs/screenshots/overview-desktop.png) | ![LogSentinel Respond & History](docs/screenshots/respond-desktop.png) | ![LogSentinel Mobile](docs/screenshots/overview-mobile.png) |
+
+### CLI Triage Output
+
+```text
+$ npm run cli -- samples/nginx-access.log samples/auth.log --mitigate cloudflare
+LogSentinel Report | Verdict: COMPROMISE_SUSPECTED | Format: mixed | Analyzed 22/22 lines in 6.19ms
+Threats: 24 (Urgent: 5, Crit: 3, High: 6, Med: 9, Low: 6) | Flagged IPs: 4 | Recommended Bans: 4
+
+Top Findings:
+  [CRITICAL] auth.log:L1 | 45.155.205.91 | SSH Brute-Force Followed by Login Success (T1110.001)
+  [CRITICAL] nginx-access.log:L12 | 198.51.100.77 | SQL Injection Probe (UNION / Boolean / Timing) (T1190)
+  [CRITICAL] nginx-access.log:L14 | 91.240.118.29 | Command Injection / JNDI RCE Attempt (T1059)
+
+Generated Mitigation Rules:
+(ip.src in {185.220.101.44 45.155.205.91 198.51.100.77 91.240.118.29})
+```
 
 ---
 
 ## Tech Stack
 
-- **Core Engine & CLI:** TypeScript (strict mode, `erasableSyntaxOnly` for native Node execution)
-- **Frontend:** React 19, Vite 8, Web Workers, Modern CSS (`tokens.css` + `app.css`)
-- **Testing & CI:** Vitest 5, React Testing Library, jsdom, GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
+- **Core Engine & CLI:** TypeScript (`strict`, `erasableSyntaxOnly` for native Node execution)
+- **Frontend:** React 19, Vite 8, Web Workers, CSS Custom Properties & Container Queries, PWA Service Worker
+- **Storage & Decompression:** Browser `IndexedDB` (with `localStorage` fallback), native `DecompressionStream('gzip')`
+- **Verification & CI:** Vitest 5, React Testing Library, `jsdom`, GitHub Actions CI + GitHub Pages CD
 
 ---
 
-## Running Locally
+## Getting Started
 
 **Prerequisites:** Node.js `>= 22.12` (tested on Node `26.15.0`) and npm.
 
+### 1. Run the Web Studio Locally
+
 ```bash
-# 1. Install dependencies
+git clone https://github.com/caffeineinhaler/LogSentinel.git
+cd LogSentinel
 npm install
-
-# 2. Start the development server
 npm run dev
+```
 
-# 3. Build for production & preview
+Build and preview the production bundle:
+
+```bash
 npm run build
 npm run preview
 ```
 
-### Using the CLI
+### 2. Run the Node.js CLI
 
 ```bash
-# Analyze a log file and print UFW firewall commands
-npm run cli -- /path/to/access_or_auth.log --mitigate ufw
+# Correlate included sample logs and emit Cloudflare WAF rules
+npm run cli -- samples/nginx-access.log samples/auth.log --mitigate cloudflare
 
-# Pipe logs via stdin and generate an Executive Markdown Incident Brief
-cat sample.log | npm run cli -- --preset strict --markdown
+# Generate interactive safe fix (--dry-run) and emergency rollback scripts
+npm run cli -- samples/nginx-access.log --mitigate remediate_sh > remediate.sh
+npm run cli -- samples/nginx-access.log --mitigate rollback_sh > rollback.sh
 
-# CI / cron mode: exit with code 2 if active threats are detected
-npm run cli -- access.log --fail-on-threat --json
+# Live-tail a log file in real time
+npm run cli -- /var/log/nginx/access.log --watch --mitigate ufw
+
+# Export SARIF v2.1 security JSON or redact sensitive IPs & JWT/password leaks
+npm run cli -- samples/cloudflare-edge.json --sarif > logsentinel.sarif.json
+npm run cli -- samples/cloudflare-edge.json --redact > safe-share.log
+
+# Pipe logs via stdin in CI and fail (exit code 2) if active threats exist
+cat samples/auth.log | npm run cli -- --preset strict --fail-on-threat --markdown
 ```
 
 ---
 
-## Automated Tests & CI
+## Automated Tests & Continuous Integration
 
-Run the full test suite and typecheck locally:
+Run the full typecheck, test suite (**6 suites, 27 tests**), and production build locally:
 
 ```bash
 npm run typecheck
 npm test
+npm run build
 ```
 
-### What the Tests Check & Why They Matter
+### Test Coverage & Purpose
 
-- **[`tests/parser.test.ts`](tests/parser.test.ts)** — Verifies recursive multi-pass URL decoding (`%252e%252e%252f` → `../../`), UFW kernel log parsing, capture of unparsed line samples, `maxInputBytes` safety truncation, and rejection of spoofed non-IP fields. *Why it matters:* Obfuscated payloads and corrupted lines must never crash the parser or slip past rules.
-- **[`tests/rules.test.ts`](tests/rules.test.ts)** — Verifies detection of SSRF cloud metadata probes, path traversal, SQLi, XSS, JNDI RCE, HTTP `200/500` severity escalation vs `403` blocks, zero false positives on normal REST URLs, and ReDoS protection blocking nested quantifiers in custom rules. *Why it matters:* Distinguishes actual backend risk from harmless probes and prevents regex freezing.
-- **[`tests/correlate.test.ts`](tests/correlate.test.ts)** — Verifies exact sliding-window timestamp boundaries (5 failures inside 60s triggers; 5 failures spaced across 100s does not), `compromise_suspected` escalation when brute-force is followed by an accepted login, credential stuffing, distinct-path 404 enumeration, UFW port sweeps, and IPv4 CIDR allowlisting. *Why it matters:* Off-by-one sliding window bugs cause either alert fatigue or missed active compromises.
-- **[`tests/mitigate.test.ts`](tests/mitigate.test.ts)** — Verifies strict IPv4/IPv6 validation and confirms shell/config injection strings and allowlisted IPs are never emitted into generated UFW, Fail2Ban, Nginx, or JSON blocklists. *Why it matters:* Prevents log-spoofing attacks from turning copy-pasted firewall snippets into command execution.
-- **[`tests/reportExport.test.ts`](tests/reportExport.test.ts)** — Verifies offline IP scope classification (`loopback`, `private_lan`, `documentation`, `public`), plain-English narrative generation, and Executive Markdown report formatting.
-- **[`tests/ui.test.tsx`](tests/ui.test.tsx)** — Verifies XSS-safe rendering of `<script>` tags inside `<mark>`, scenario switching, Guided/SOC view switching, calm Clean Baseline cards, open-source palette & Light/Dark/System switching, clickable KPI filters, `?` toggletips, triage checklist, and the 4-step interactive tour.
+| Test Suite | What It Verifies | Why It Matters |
+| :--- | :--- | :--- |
+| [`tests/parser.test.ts`](tests/parser.test.ts) | Multi-pass URL decoding (`%252e%252e%252f`), Nginx/SSH/UFW/Cloudflare/AWS ALB/Caddy/Apache Error/`journald` parsing, `custom_mapper`, multi-file attribution, `maxInputBytes` bounds | Prevents obfuscated payloads or noisy unknown lines from bypassing detection or crashing streams |
+| [`tests/rules.test.ts`](tests/rules.test.ts) | SQLi, LFI, XSS, JNDI RCE, SSRF, HTTP `200`/`500` impact escalation, `SEC-001` secrets, `METH-001` HTTP methods, suppression, ReDoS nested quantifier rejection | Separates blocked reconnaissance from backend exposure and stops catastrophic regex backtracking |
+| [`tests/correlate.test.ts`](tests/correlate.test.ts) | Exact sliding-window brute-force bounds, compromise escalation, IDOR scraping, direct root SSH login, multi-file pivots, UFW port sweeps, `ANOM-001` entropy & `ANOM-002` 5xx spikes, offline IP intelligence | Eliminates off-by-one sliding window noise and validates zero-day + cross-service detection logic |
+| [`tests/mitigate.test.ts`](tests/mitigate.test.ts) | Strict IPv4/IPv6 validation, UFW/Fail2Ban/Cloudflare/Nginx/`.htaccess`/`remediate_sh`/`rollback_sh` generation, `checkSelfLockout` safety warning | Guarantees spoofed log strings cannot inject shell or firewall syntax into copied commands |
+| [`tests/reportExport.test.ts`](tests/reportExport.test.ts) | Offline IP scope classification, narrative summaries, Markdown brief, SARIF v2.1 schema, Webhook JSON, IP/JWT/password redaction | Verifies standards interoperability and ensures shared sample logs scrub private tokens cleanly |
+| [`tests/ui.test.tsx`](tests/ui.test.tsx) | XSS-safe `<mark>` payload rendering, 3-view workspace navigation, Guided/SOC toggle, palette/theme switching, toggletips, checklist, Kill-Chain modal, 5-step tour, `⌘K` palette, 2-run history diff | Confirms UI reactivity, accessibility semantics, and script-injection safety on every build |
 
-Every push and pull request runs `npm run typecheck`, `npm test`, `npm run build`, and a CLI smoke check via [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+Every push and pull request runs [`ci.yml`](.github/workflows/ci.yml) (`typecheck`, `test`, `build`, CLI smoke test on `samples/`), and pushes to `main` automatically publish the static bundle to GitHub Pages via [`deploy-pages.yml`](.github/workflows/deploy-pages.yml).
 
 ---
 
-## Deployment & Demo
+## Repository Structure
 
-- **Live Deployment:** *(Add your Vercel / Netlify / Cloudflare Pages URL after deploying `npm run build` / `dist`)*
-- **Demo Video:** *(Add your short screen recording walkthrough link)*
-- **Screenshots:** *(Add dashboard / parameters / mitigation export screenshots before submitting)*
+```text
+├── .github/workflows/   # Automated CI checks & GitHub Pages zero-cost CDN deploy
+├── bin/                 # Standalone Node.js CLI wrapper sharing core engine
+├── docs/screenshots/    # Captured desktop & mobile UI verification previews
+├── public/              # Static icon, PWA manifest, and offline service worker
+├── samples/             # Ready-to-drop demo logs (Nginx, SSH, Cloudflare, UFW, .log.gz)
+├── src/
+│   ├── data/            # Built-in attack simulation scenarios & 5k-line generator
+│   ├── engine/          # Pure TS parser, rules, sliding-window correlator, IP intel, exports
+│   ├── storage/         # Client-side IndexedDB analysis history store
+│   ├── ui/              # React 19 3-view components, modals, Command Palette, theme tokens
+│   └── worker/          # Off-thread Web Worker analyzer + progressive .gz file reader
+└── tests/               # 27 Vitest unit & React Testing Library integration tests
+```
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).

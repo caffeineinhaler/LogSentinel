@@ -78,4 +78,23 @@ describe('evaluateEventRules & custom rules', () => {
     expect(report.findings[0].category).toBe('custom_rule');
     expect(report.findings[0].ruleName).toBe('Safe Internal Endpoint Probe');
   });
+
+  it('detects secret/credential leaks and dangerous HTTP methods while respecting path/rule suppression', () => {
+    const logs = [
+      '198.51.100.60 - - [30/Dec/2026:12:00:01 +0000] "GET /login?token=eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyIjoiYWRtaW4ifQ.sig123456 HTTP/1.1" 200 120 "-" "curl/8.5"',
+      '198.51.100.61 - - [30/Dec/2026:12:00:02 +0000] "TRACE /healthcheck HTTP/1.1" 200 90 "-" "curl/8.5"',
+    ].join('\n');
+
+    const full = analyzeLogs(logs);
+    expect(full.findings.some((f) => f.ruleId === 'SEC-001')).toBe(true);
+    expect(full.findings.some((f) => f.ruleId === 'METH-001')).toBe(true);
+
+    const suppressed = analyzeLogs(logs, {
+      suppressedPaths: ['/healthcheck'],
+      suppressedRuleIds: ['SEC-001'],
+    });
+    expect(suppressed.summary.totalThreats).toBe(0);
+    expect(suppressed.findings.some((f) => !f.allowlisted && f.ruleId === 'METH-001')).toBe(false);
+    expect(suppressed.findings.some((f) => f.ruleId === 'SEC-001')).toBe(false);
+  });
 });
