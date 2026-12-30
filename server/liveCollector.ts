@@ -95,6 +95,7 @@ export class LiveTelemetryCollector {
   private readonly startedAtIso = new Date().toISOString();
   private readonly watchFiles: string[];
   private readonly enableJournald: boolean;
+  private readonly discoverSystemLogs: boolean;
   private sourceBuffers = new Map<string, string[]>();
   private recentEntries: LiveFeedEntry[] = [];
   private arrivalMs: Array<{ ts: number; threat: boolean }> = [];
@@ -115,9 +116,16 @@ export class LiveTelemetryCollector {
   private reportDirty = false;
   private started = false;
 
-  constructor(options: { watchFiles?: string[]; enableJournald?: boolean } = {}) {
+  constructor(
+    options: {
+      watchFiles?: string[];
+      enableJournald?: boolean;
+      discoverSystemLogs?: boolean;
+    } = {}
+  ) {
     this.watchFiles = options.watchFiles ?? [];
     this.enableJournald = options.enableJournald ?? true;
+    this.discoverSystemLogs = options.discoverSystemLogs ?? true;
     this.lastReport = analyzeLogSources([], this.config);
   }
 
@@ -136,10 +144,11 @@ export class LiveTelemetryCollector {
         fileProbe.kind === 'file' &&
         fileProbe.status === 'available' &&
         (this.watchFiles.includes(fileProbe.id) ||
-          fileProbe.id.includes('auth.log') ||
-          fileProbe.id.includes('ufw.log') ||
-          fileProbe.id.includes('syslog') ||
-          fileProbe.id.includes('nginx'))
+          (this.discoverSystemLogs &&
+            (fileProbe.id.includes('auth.log') ||
+              fileProbe.id.includes('ufw.log') ||
+              fileProbe.id.includes('syslog') ||
+              fileProbe.id.includes('nginx'))))
       ) {
         this.startFileTail(fileProbe.id);
         fileProbe.status = 'streaming';

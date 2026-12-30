@@ -39,7 +39,10 @@ describe('Linux kernel /proc/net socket decoder & LiveTelemetryCollector', () =>
   });
 
   it('ingests live log batches, tracks real arrival EPS stats, correlates threats, and serves HTTP APIs', async () => {
-    const collector = new LiveTelemetryCollector({ enableJournald: false });
+    const collector = new LiveTelemetryCollector({
+      enableJournald: false,
+      discoverSystemLogs: false,
+    });
     collectors.push(collector);
     await collector.start();
 
