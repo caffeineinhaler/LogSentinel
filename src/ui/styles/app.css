@@ -224,9 +224,9 @@ body {
 .app-main {
   max-inline-size: 1380px;
   margin-inline: auto;
-  padding: 1.25rem;
+  padding: 1.4rem 1.25rem 2rem;
   display: grid;
-  gap: 1.15rem;
+  gap: 1.35rem;
 }
 
 .panel {
@@ -234,7 +234,7 @@ body {
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
-  padding: 1.15rem;
+  padding: 1.25rem 1.35rem;
   min-inline-size: 0;
 }
 
@@ -1646,4 +1646,119 @@ input[type="range"].param-slider:focus-visible {
   justify-content: flex-end;
   gap: 0.5rem;
   margin-block-start: 0.2rem;
+}
+
+/* Open-Source Theme & Palette Switcher */
+.theme-popover {
+  inline-size: 320px;
+  padding: 0.75rem;
+  gap: 0.55rem;
+}
+
+.theme-popover .segmented-control {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.theme-popover .segmented-btn {
+  padding: 0.35rem 0.35rem;
+  font-size: 0.73rem;
+  white-space: nowrap;
+}
+
+.theme-section-title {
+  font-size: 0.71rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-muted);
+}
+
+.palette-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.palette-card {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.55rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  text-align: start;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.palette-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+}
+
+.palette-card[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+
+.palette-swatches {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.palette-dot {
+  inline-size: 11px;
+  block-size: 11px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  margin-inline-start: -3px;
+}
+
+.palette-dot:first-child {
+  margin-inline-start: 0;
+}
+
+.palette-meta {
+  display: grid;
+  min-inline-size: 0;
+  line-height: 1.25;
+}
+
+.palette-meta strong {
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+.palette-meta span {
+  font-size: 0.68rem;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Guided Fix Hint & Calm Clean Empty State */
+.fix-hint-line {
+  margin-block-start: 0.25rem;
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+}
+
+.clean-state-box {
+  padding: 1rem 1.1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--status-clean);
+  background: var(--status-clean-bg);
+  color: var(--ink-primary);
+}
+
+@media (max-width: 720px) {
+  .theme-popover {
+    inline-size: auto;
+  }
 }

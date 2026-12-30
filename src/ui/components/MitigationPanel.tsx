@@ -71,6 +71,9 @@ export function MitigationPanel({
   );
 
   const activeTabMeta = FORMAT_TABS.find((t) => t.id === activeFormat) ?? FORMAT_TABS[0];
+  const recommendedCount = ipSummaries.filter(
+    (s) => !s.allowlisted && s.recommendedBan
+  ).length;
 
   const handleTabKeyDown = (idx: number, e: KeyboardEvent<HTMLButtonElement>) => {
     let nextIdx = idx;
@@ -165,23 +168,35 @@ export function MitigationPanel({
         })}
       </div>
 
-      <div className="safety-callout">
-        <div>
-          <strong>Before You Run:</strong> {activeTabMeta.explain} Make sure your own SSH/admin IP is
-          in the Allowlist so you don&apos;t lock yourself out.
+      {recommendedCount === 0 ? (
+        <div className="clean-state-box">
+          <strong>No firewall block rules needed right now</strong>
+          <p style={{ margin: '0.2rem 0 0', fontSize: '0.84rem', color: 'var(--ink-secondary)' }}>
+            No external IP exceeded your Auto-Ban Risk Score threshold. Lower Auto-Ban Score in
+            Parameters if you want stricter blocking.
+          </p>
         </div>
-        <div className="mono" style={{ fontSize: '0.75rem', color: 'var(--ink-secondary)' }}>
-          {activeTabMeta.undoHint}
-        </div>
-      </div>
+      ) : (
+        <>
+          <div className="safety-callout">
+            <div>
+              <strong>Before You Run:</strong> {activeTabMeta.explain} Make sure your own SSH/admin IP is
+              in the Allowlist so you don&apos;t lock yourself out.
+            </div>
+            <div className="mono" style={{ fontSize: '0.75rem', color: 'var(--ink-secondary)' }}>
+              {activeTabMeta.undoHint}
+            </div>
+          </div>
 
-      <div
-        role="tabpanel"
-        aria-labelledby={`${baseId}-tab-${activeFormat}`}
-        tabIndex={0}
-      >
-        <pre className="code-block">{output}</pre>
-      </div>
+          <div
+            role="tabpanel"
+            aria-labelledby={`${baseId}-tab-${activeFormat}`}
+            tabIndex={0}
+          >
+            <pre className="code-block">{output}</pre>
+          </div>
+        </>
+      )}
     </section>
   );
 }

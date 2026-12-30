@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
-    <script>try{const s=localStorage.getItem("logsentinel-color-scheme");if(s==="light"||s==="dark"){document.querySelector('meta[name="color-scheme"]').setAttribute("content",s);document.documentElement.dataset.scheme=s}}catch{}</script>
+    <script>try{const s=localStorage.getItem("logsentinel-color-scheme"),p=localStorage.getItem("logsentinel-palette-v1");if(s==="light"||s==="dark"){document.querySelector('meta[name="color-scheme"]').setAttribute("content",s);document.documentElement.dataset.scheme=s}if(p&&/^(cupertino|github|catppuccin|nord|tokyo-night|rose-pine)$/.test(p)){document.documentElement.dataset.palette=p}}catch{}</script>
     <meta
       name="description"
       content="LogSentinel — Fast, private, configurable client-side Mini-SIEM for SSH authentication and web server log threat analysis."

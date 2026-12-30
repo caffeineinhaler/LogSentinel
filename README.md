@@ -60,9 +60,10 @@ Every threshold and rule is configurable live in the UI (**Parameters & Rules** 
 | `enabledRules` & `customRules` | All enabled | Toggle categories, load starter templates, and live-test regexes in sandbox |
 
 ### User-Friendly UX Highlights
-- **Plain-English Incident Brief & Guided View:** Translates technical alerts into plain sentences and concrete next steps, with a 1-click toggle to **SOC Technical** view.
-- **Safe Payload Highlighting & Context Tags:** Safely highlights matched attack strings (`<mark>`), maps findings to **MITRE ATT&CK** IDs, classifies IPs offline (`Public Internet`, `Private LAN`, `Loopback`), and flags HTTP `200/500` potential hits vs `403/404` blocks.
-- **Interactive Timeline & Baseline Snapshots:** Click/activate any timeline bar to filter findings to that time window, or save a baseline snapshot to see exact +/- deltas when tuning sensitivity.
+- **Plain-English Incident Brief & Guided View:** Translates technical alerts into plain sentences, concrete `Fix:` remediation hints, and a 3-step triage checklist—reserving dense MITRE ATT&CK / rule-ID / IP-scope badges for **SOC Technical** view.
+- **6 Open-Source Light & Dark Themes:** Includes **Cupertino**, **GitHub**, **Catppuccin** (Latte/Mocha), **Nord** (Snow/Polar Night), **Tokyo Night** (Day/Night), and **Rosé Pine** (Dawn/Main) with `System / Light / Dark` mode persistence and zero-FOUC loading.
+- **4-Step Interactive Tour & Beginners' Helpers:** Includes `Take 30s Tour`, inline `?` toggletips, copyable *"Where to grab server logs"* Linux commands, and safety/undo instructions before running firewall rules.
+- **Safe Payload Highlighting & Interactive Timeline:** Safely highlights matched attack strings (`<mark>`), maps findings to **MITRE ATT&CK** IDs in SOC view, lets you click any timeline spike or severity chip to filter, and saves baseline snapshots to compare parameter deltas.
 - **One-Click Reports:** Export **Markdown Incident Briefs (`.md`)**, **Print / Save PDF** (`@media print` layout), **JSON reports**, or copyable **UFW / Fail2Ban / Nginx / iptables** rules.
 
 ---
@@ -133,7 +134,7 @@ npm test
 - **[`tests/correlate.test.ts`](tests/correlate.test.ts)** — Verifies exact sliding-window timestamp boundaries (5 failures inside 60s triggers; 5 failures spaced across 100s does not), `compromise_suspected` escalation when brute-force is followed by an accepted login, credential stuffing, distinct-path 404 enumeration, UFW port sweeps, and IPv4 CIDR allowlisting. *Why it matters:* Off-by-one sliding window bugs cause either alert fatigue or missed active compromises.
 - **[`tests/mitigate.test.ts`](tests/mitigate.test.ts)** — Verifies strict IPv4/IPv6 validation and confirms shell/config injection strings and allowlisted IPs are never emitted into generated UFW, Fail2Ban, Nginx, or JSON blocklists. *Why it matters:* Prevents log-spoofing attacks from turning copy-pasted firewall snippets into command execution.
 - **[`tests/reportExport.test.ts`](tests/reportExport.test.ts)** — Verifies offline IP scope classification (`loopback`, `private_lan`, `documentation`, `public`), plain-English narrative generation, and Executive Markdown report formatting.
-- **[`tests/ui.test.tsx`](tests/ui.test.tsx)** — Verifies XSS-safe rendering of `<script>` tags inside `<mark>`, scenario switching, Guided/SOC view switching, mitigation tab accessibility, and live IP allowlisting in the React UI.
+- **[`tests/ui.test.tsx`](tests/ui.test.tsx)** — Verifies XSS-safe rendering of `<script>` tags inside `<mark>`, scenario switching, Guided/SOC view switching, calm Clean Baseline cards, open-source palette & Light/Dark/System switching, clickable KPI filters, `?` toggletips, triage checklist, and the 4-step interactive tour.
 
 Every push and pull request runs `npm run typecheck`, `npm test`, `npm run build`, and a CLI smoke check via [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 

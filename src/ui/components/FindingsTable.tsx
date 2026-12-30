@@ -295,7 +295,14 @@ export function FindingsTable({
         </label>
       </div>
 
-      {filteredAndSorted.length === 0 ? (
+      {findings.length === 0 ? (
+        <div className="clean-state-box">
+          <strong>Everything looks clean</strong>
+          <p style={{ margin: '0.2rem 0 0', fontSize: '0.84rem', color: 'var(--ink-secondary)' }}>
+            No suspicious patterns or attack bursts matched your active thresholds.
+          </p>
+        </div>
+      ) : filteredAndSorted.length === 0 ? (
         <p className="panel-subtitle" style={{ paddingBlock: '1rem' }}>
           No findings match your current filters.
         </p>
@@ -384,30 +391,47 @@ export function FindingsTable({
                         : ''}
                     </th>
                     <td>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }}>
-                        <span className={`sev-pill sev-${f.severity}`}>{f.severity}</span>
-                        {f.allowlisted && <span className="allowlist-tag">Allowed</span>}
-                      </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.35rem' }}>
+                <span className={`sev-pill sev-${f.severity}`}>
+                  {f.severity}
+                </span>
+                {f.allowlisted && <span className="allowlist-tag">Allowed</span>}
+              </div>
                     </td>
                     <td>
                       <div className="mono">{f.sourceIp}</div>
-                      <div className="meta-badges">
-                        <span className="scope-tag">{IP_SCOPE_LABEL[f.ipScope]}</span>
-                      </div>
+                      {viewMode === 'soc' && (
+                        <div className="meta-badges">
+                          <span className="scope-tag">{IP_SCOPE_LABEL[f.ipScope]}</span>
+                        </div>
+                      )}
                     </td>
                     <td>
                       <div style={{ fontWeight: 600 }}>{f.ruleName}</div>
                       <div className="meta-badges">
-                        <span className="mitre-tag" title={f.mitreName}>
-                          {f.mitreId} &middot; {CATEGORY_DISPLAY_NAMES[f.category]}
-                        </span>
-                        {viewMode === 'soc' && (
-                          <span className="scope-tag mono">{f.ruleId} (+{f.score})</span>
+                        {viewMode === 'guided' ? (
+                          <span className="scope-tag">
+                            {CATEGORY_DISPLAY_NAMES[f.category]}
+                          </span>
+                        ) : (
+                          <>
+                            <span className="mitre-tag" title={f.mitreName}>
+                              {f.mitreId} &middot; {CATEGORY_DISPLAY_NAMES[f.category]}
+                            </span>
+                            <span className="scope-tag mono">
+                              {f.ruleId} (+{f.score})
+                            </span>
+                          </>
                         )}
                       </div>
                     </td>
                     <td className="evidence-cell">
                       <div>{viewMode === 'guided' ? f.plainSummary : f.evidence}</div>
+                      {viewMode === 'guided' && (
+                        <div className="fix-hint-line">
+                          <strong>Fix:</strong> {f.remediation}
+                        </div>
+                      )}
                       {impactLabel && (
                         <div className="meta-badges">
                           <span className={`impact-tag impact-${f.impactTag}`}>

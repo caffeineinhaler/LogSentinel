@@ -1,7 +1,7 @@
 :root {
   color-scheme: light dark;
 
-  /* Raw palette tokens (Apple HIG-inspired neutrals + high-contrast accents) */
+  /* Default Palette: Cupertino (Apple HIG neutral) */
   --bg-canvas-light: #f5f5f7;
   --bg-canvas-dark: #0b0c10;
 
@@ -20,14 +20,14 @@
   --ink-primary-light: #1d1d1f;
   --ink-primary-dark: #f5f5f7;
 
-  --ink-secondary-light: #57585e;
-  --ink-secondary-dark: #a2a6b2;
+  --ink-secondary-light: #525359;
+  --ink-secondary-dark: #a8acb8;
 
-  --ink-muted-light: #6e6e73;
-  --ink-muted-dark: #868b98;
+  --ink-muted-light: #6b6c72;
+  --ink-muted-dark: #8c919e;
 
-  --border-hairline-light: rgba(29, 29, 31, 0.1);
-  --border-hairline-dark: rgba(245, 245, 247, 0.12);
+  --border-hairline-light: rgba(29, 29, 31, 0.09);
+  --border-hairline-dark: rgba(245, 245, 247, 0.11);
 
   --border-strong-light: rgba(29, 29, 31, 0.22);
   --border-strong-dark: rgba(245, 245, 247, 0.24);
@@ -74,7 +74,168 @@
   --mark-ink-light: #1d1d1f;
   --mark-ink-dark: #fff3c4;
 
-  /* Default light tokens (fallback for browsers without light-dark()) */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04), 0 1px 3px rgba(0, 0, 0, 0.03);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.08), 0 2px 6px rgba(0, 0, 0, 0.04);
+  --shadow-lg: 0 22px 54px rgba(0, 0, 0, 0.18);
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+}
+
+/* Open-Source Theme Palette Overrides (Light + Dark paired tokens) */
+:root[data-palette="github"] {
+  --bg-canvas-light: #f6f8fa;
+  --bg-canvas-dark: #0d1117;
+  --bg-surface-light: #ffffff;
+  --bg-surface-dark: #161b22;
+  --bg-elevated-light: #f6f8fa;
+  --bg-elevated-dark: #1f242c;
+  --bg-subtle-light: #eaeef2;
+  --bg-subtle-dark: #262c36;
+  --bg-glass-light: rgba(255, 255, 255, 0.94);
+  --bg-glass-dark: rgba(22, 27, 34, 0.94);
+  --ink-primary-light: #1f2328;
+  --ink-primary-dark: #e6edf3;
+  --ink-secondary-light: #59636e;
+  --ink-secondary-dark: #9198a1;
+  --accent-light: #0969da;
+  --accent-dark: #4493f8;
+  --accent-ink-light: #ffffff;
+  --accent-ink-dark: #08111c;
+  --accent-tint-light: rgba(9, 105, 218, 0.1);
+  --accent-tint-dark: rgba(68, 147, 248, 0.16);
+}
+
+:root[data-palette="catppuccin"] {
+  --bg-canvas-light: #eff1f5;
+  --bg-canvas-dark: #11111b;
+  --bg-surface-light: #ffffff;
+  --bg-surface-dark: #1e1e2e;
+  --bg-elevated-light: #e6e9ef;
+  --bg-elevated-dark: #262637;
+  --bg-subtle-light: #dce0e8;
+  --bg-subtle-dark: #313244;
+  --bg-glass-light: rgba(255, 255, 255, 0.94);
+  --bg-glass-dark: rgba(30, 30, 46, 0.94);
+  --ink-primary-light: #4c4f69;
+  --ink-primary-dark: #cdd6f4;
+  --ink-secondary-light: #5c5f77;
+  --ink-secondary-dark: #a6adc8;
+  --accent-light: #1e66f5;
+  --accent-dark: #89b4fa;
+  --accent-ink-light: #ffffff;
+  --accent-ink-dark: #11111b;
+  --accent-tint-light: rgba(30, 102, 245, 0.1);
+  --accent-tint-dark: rgba(137, 180, 250, 0.16);
+  --sev-critical-light: #d20f39;
+  --sev-critical-dark: #f38ba8;
+  --sev-high-light: #fe640b;
+  --sev-high-dark: #fab387;
+  --sev-medium-light: #9e6a00;
+  --sev-medium-dark: #f9e2af;
+  --status-clean-light: #40a02b;
+  --status-clean-dark: #a6e3a1;
+}
+
+:root[data-palette="nord"] {
+  --bg-canvas-light: #eceff4;
+  --bg-canvas-dark: #242933;
+  --bg-surface-light: #f8fafc;
+  --bg-surface-dark: #2e3440;
+  --bg-elevated-light: #e5e9f0;
+  --bg-elevated-dark: #3b4252;
+  --bg-subtle-light: #d8dee9;
+  --bg-subtle-dark: #434c5e;
+  --bg-glass-light: rgba(248, 250, 252, 0.94);
+  --bg-glass-dark: rgba(46, 52, 64, 0.94);
+  --ink-primary-light: #2e3440;
+  --ink-primary-dark: #eceff4;
+  --ink-secondary-light: #4c566a;
+  --ink-secondary-dark: #c4cddc;
+  --accent-light: #2e6da4;
+  --accent-dark: #88c0d0;
+  --accent-ink-light: #ffffff;
+  --accent-ink-dark: #1d222b;
+  --accent-tint-light: rgba(46, 109, 164, 0.12);
+  --accent-tint-dark: rgba(136, 192, 208, 0.16);
+  --sev-critical-light: #bf414d;
+  --sev-critical-dark: #e06c75;
+  --status-clean-light: #2d7a47;
+  --status-clean-dark: #a3be8c;
+}
+
+:root[data-palette="tokyo-night"] {
+  --bg-canvas-light: #e6e7ed;
+  --bg-canvas-dark: #16161e;
+  --bg-surface-light: #f7f8fa;
+  --bg-surface-dark: #1f2335;
+  --bg-elevated-light: #eceef4;
+  --bg-elevated-dark: #24283b;
+  --bg-subtle-light: #dcdfeb;
+  --bg-subtle-dark: #2f354d;
+  --bg-glass-light: rgba(247, 248, 250, 0.94);
+  --bg-glass-dark: rgba(31, 35, 53, 0.94);
+  --ink-primary-light: #262c42;
+  --ink-primary-dark: #c0caf5;
+  --ink-secondary-light: #4c5473;
+  --ink-secondary-dark: #9aa5ce;
+  --accent-light: #2959aa;
+  --accent-dark: #7aa2f7;
+  --accent-ink-light: #ffffff;
+  --accent-ink-dark: #131624;
+  --accent-tint-light: rgba(41, 89, 170, 0.11);
+  --accent-tint-dark: rgba(122, 162, 247, 0.17);
+  --sev-critical-light: #c4314b;
+  --sev-critical-dark: #f7768e;
+  --sev-high-light: #b85312;
+  --sev-high-dark: #ff9e64;
+  --status-clean-light: #2f7d4d;
+  --status-clean-dark: #9ece6a;
+}
+
+:root[data-palette="rose-pine"] {
+  --bg-canvas-light: #faf4ed;
+  --bg-canvas-dark: #191724;
+  --bg-surface-light: #fffaf3;
+  --bg-surface-dark: #211e30;
+  --bg-elevated-light: #f2e9e1;
+  --bg-elevated-dark: #28243a;
+  --bg-subtle-light: #e8ded4;
+  --bg-subtle-dark: #332e48;
+  --bg-glass-light: rgba(255, 250, 243, 0.94);
+  --bg-glass-dark: rgba(33, 30, 48, 0.94);
+  --ink-primary-light: #433e59;
+  --ink-primary-dark: #e0def4;
+  --ink-secondary-light: #5f5a75;
+  --ink-secondary-dark: #b3add0;
+  --accent-light: #286983;
+  --accent-dark: #9ccfd8;
+  --accent-ink-light: #ffffff;
+  --accent-ink-dark: #151220;
+  --accent-tint-light: rgba(40, 105, 131, 0.11);
+  --accent-tint-dark: rgba(156, 207, 216, 0.16);
+  --sev-critical-light: #b43c5e;
+  --sev-critical-dark: #eb6f92;
+  --sev-medium-light: #9e6514;
+  --sev-medium-dark: #f6c177;
+  --status-clean-light: #286983;
+  --status-clean-dark: #9ccfd8;
+}
+
+/* Default light tokens (fallback for browsers without light-dark()) */
+:root {
   --bg-canvas: var(--bg-canvas-light);
   --bg-surface: var(--bg-surface-light);
   --bg-elevated: var(--bg-elevated-light);
@@ -102,29 +263,8 @@
   --scrollbar-track: var(--scrollbar-track-light);
   --mark-bg: var(--mark-bg-light);
   --mark-ink: var(--mark-ink-light);
-
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05), 0 1px 3px rgba(0, 0, 0, 0.04);
-  --shadow-md: 0 8px 28px rgba(0, 0, 0, 0.08), 0 2px 6px rgba(0, 0, 0, 0.04);
-  --shadow-lg: 0 22px 54px rgba(0, 0, 0, 0.18);
-
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --radius-pill: 999px;
-
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-
-  /* Reflect <meta name="color-scheme"> back into CSS color-scheme property */
-  &:has(> head > meta[name="color-scheme"][content="dark"]) {
-    color-scheme: dark;
-  }
-  &:has(> head > meta[name="color-scheme"][content="light"]) {
-    color-scheme: light;
-  }
 }
 
-/* Fallback for browsers without light-dark() when OS prefers dark */
 @media (prefers-color-scheme: dark) {
   :root:not([data-scheme="light"]) {
     --bg-canvas: var(--bg-canvas-dark);
@@ -157,7 +297,6 @@
   }
 }
 
-/* Explicit scheme fallback for browsers lacking CSS :has() or light-dark() */
 :root[data-scheme="dark"] {
   color-scheme: dark;
   --bg-canvas: var(--bg-canvas-dark);
@@ -189,7 +328,6 @@
   --mark-ink: var(--mark-ink-dark);
 }
 
-/* Modern light-dark() resolution synced directly to CSS color-scheme */
 @supports (color: light-dark(white, black)) {
   :root {
     --bg-canvas: light-dark(var(--bg-canvas-light), var(--bg-canvas-dark));

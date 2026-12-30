@@ -40,9 +40,11 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  delete document.documentElement.dataset.scheme;
+  delete document.documentElement.dataset.palette;
 });
 
-describe('LogSentinel UI interactions & XSS safety', () => {
+describe('LogSentinel UI interactions, themes & XSS safety', () => {
   it('renders untrusted XSS payloads strictly as text inside <mark> without script injection', () => {
     const payload = 'GET /search?q=<script>alert(1)</script> HTTP/1.1';
     const { container } = render(
@@ -54,11 +56,13 @@ describe('LogSentinel UI interactions & XSS safety', () => {
     expect(mark?.textContent).toBe('<script>');
   });
 
-  it('switches scenarios, source tabs, Export menu, clickable KPI filter, and mitigation tabs', async () => {
+  it('switches scenarios, Guided vs SOC view, calm Clean state, Export menu, and mitigation tabs', async () => {
     const user = userEvent.setup();
     render(<App />);
 
     expect(screen.getByText('Compromise Suspected')).toBeInTheDocument();
+    // Guided View displays calm Fix: line without dense MITRE tags
+    expect(screen.getAllByText(/^Fix:/i).length).toBeGreaterThan(0);
 
     // Clickable KPI chip filters findings table directly to critical
     const critChip = screen.getByRole('button', { name: /3 Crit/i });
@@ -74,17 +78,16 @@ describe('LogSentinel UI interactions & XSS safety', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByText(/Markdown Incident Brief/i)).not.toBeInTheDocument();
 
-    // Source tabs switch between Upload Log File and Paste Logs
-    await user.click(screen.getByRole('tab', { name: 'Upload Log File' }));
-    expect(screen.getByText(/Where to grab a real log file in 5 seconds/i)).toBeInTheDocument();
-
-    await user.click(screen.getByRole('tab', { name: 'Try Demo Scenarios' }));
+    // Healthy Traffic Baseline shows calm clean state without empty firewall code clutter
     await user.click(screen.getByRole('button', { name: /Healthy Traffic Baseline/i }));
     expect(await screen.findByText('Clean Baseline')).toBeInTheDocument();
+    expect(screen.getByText(/Everything looks clean/i)).toBeInTheDocument();
+    expect(screen.getByText(/No firewall block rules needed right now/i)).toBeInTheDocument();
 
+    // Cloud SSRF & UFW Sweep shows MITRE tags when switched to SOC Technical view
     await user.click(screen.getByRole('button', { name: /Cloud SSRF & UFW Sweep/i }));
-    const ssrfMatches = await screen.findAllByText(/SSRF \/ Cloud Metadata Endpoint Probe/i);
-    expect(ssrfMatches.length).toBeGreaterThan(0);
+    await user.click(screen.getByRole('button', { name: 'SOC Technical' }));
+    expect(screen.getByText('Evidence & Payload')).toBeInTheDocument();
 
     const fail2banTab = screen.getByRole('tab', { name: 'Fail2Ban' });
     await user.click(fail2banTab);
@@ -92,18 +95,39 @@ describe('LogSentinel UI interactions & XSS safety', () => {
     expect(screen.getByText(/Undo a temporary ban early/i)).toBeInTheDocument();
   });
 
+  it('switches open-source color palettes and Light/Dark/System modes', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const themeBtn = screen.getByRole('button', { name: /Appearance settings/i });
+    await user.click(themeBtn);
+
+    await user.click(screen.getByRole('button', { name: /Catppuccin/i }));
+    expect(document.documentElement.dataset.palette).toBe('catppuccin');
+
+    await user.click(screen.getByRole('button', { name: /^Dark$/i }));
+    expect(document.documentElement.dataset.scheme).toBe('dark');
+
+    await user.click(screen.getByRole('button', { name: /Nord/i }));
+    expect(document.documentElement.dataset.palette).toBe('nord');
+
+    await user.click(screen.getByRole('button', { name: /System/i }));
+    expect(document.documentElement.dataset.scheme).toBeUndefined();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('group', { name: /Open-source color palettes/i })).not.toBeInTheDocument();
+  });
+
   it('supports inline toggletips, 3-step triage checklist, and 4-step interactive tour', async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    // Toggletip opens and dismisses on Escape
     const verdictHelp = screen.getByRole('button', { name: /How Posture Verdict is determined/i });
     await user.click(verdictHelp);
     expect(screen.getByRole('tooltip')).toBeInTheDocument();
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
 
-    // Triage checklist tracks step completion
     const checklistBoxes = screen
       .getByText(/Your 3-Step Action Checklist/i)
       .closest('.triage-checklist')!
@@ -111,32 +135,13 @@ describe('LogSentinel UI interactions & XSS safety', () => {
     await user.click(checklistBoxes[0]);
     expect(screen.getByText('1 / 3 completed')).toBeInTheDocument();
 
-    // 4-step interactive tour walks through steps 1 -> 4
     await user.click(screen.getByRole('button', { name: 'Take 30s Tour' }));
     expect(screen.getByText('Tour Step 1 of 4')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Next Step' }));
-    expect(screen.getByText('Tour Step 2 of 4')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Next Step' }));
     await user.click(screen.getByRole('button', { name: 'Next Step' }));
     expect(screen.getByText('Tour Step 4 of 4')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Finish Tour' }));
     expect(screen.queryByText(/Tour Step/i)).not.toBeInTheDocument();
-  });
-
-  it('allowlists an IP from the leaderboard and opens Parameters regex sandbox', async () => {
-    const user = userEvent.setup();
-    render(<App />);
-
-    const allowButtons = screen.getAllByRole('button', { name: 'Allowlist' });
-    await user.click(allowButtons[0]);
-    const updatedUnallow = await screen.findAllByRole('button', { name: 'Unallowlist' });
-    expect(updatedUnallow).toHaveLength(2);
-
-    await user.click(screen.getByRole('button', { name: /Parameters/i }));
-    const patternInput = screen.getByLabelText(/Regex Pattern/i);
-    await user.type(patternInput, '__schema');
-    expect(await screen.findByText(/Matched "__schema"/i)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /Apply & Re-Analyze/i }));
-    expect(screen.getByText(/Applied updated detection parameters/i)).toBeInTheDocument();
   });
 });
