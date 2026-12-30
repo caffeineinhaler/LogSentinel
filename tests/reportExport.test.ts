@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeLogs } from '../src/engine/analyzer.ts';
 import { classifyIpScope } from '../src/engine/config.ts';
+import { decodePayloadForensics, extractIndicators } from '../src/engine/forensics.ts';
 import {
   generateMarkdownReport,
   generateSarifReport,
+  generateStixBundle,
   generateWebhookAlertPayload,
   redactLogText,
 } from '../src/engine/reportExport.ts';
@@ -47,5 +49,35 @@ describe('incident narrative, IP scope & markdown export', () => {
     expect(redacted).not.toContain('185.220.101.44');
     expect(redacted).not.toContain('hunter2');
     expect(redacted).toContain('[REDACTED_JWT]');
+
+    // STIX 2.1 IOC Bundle verification
+    const stix = JSON.parse(generateStixBundle(report, 'Production Test')) as {
+      type: string;
+      objects: Array<{ type: string; pattern?: string }>;
+    };
+    expect(stix.type).toBe('bundle');
+    expect(stix.objects.some((o) => o.type === 'identity')).toBe(true);
+    expect(
+      stix.objects.some((o) => o.type === 'indicator' && o.pattern?.includes('185.220.101.44'))
+    ).toBe(true);
+    expect(stix.objects.some((o) => o.type === 'attack-pattern')).toBe(true);
+
+    const extracted = extractIndicators(report);
+    expect(extracted.ips.length).toBeGreaterThan(0);
+    expect(extracted.paths.some((p) => p.path.includes('.env'))).toBe(true);
+  });
+
+  it('decodes multi-pass URL, Base64, JWT claims, and computes Shannon entropy accurately', () => {
+    const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).replace(/=/g, '');
+    const claims = btoa(JSON.stringify({ sub: 'admin', role: 'superuser' })).replace(/=/g, '');
+    const encodedCmd = btoa('/bin/sh -c whoami');
+    const payload = `/api/proxy?next=%252e%252e%252f%252e%252e%252fetc%252fpasswd&cmd=${encodedCmd}&jwt=${header}.${claims}.sig123456`;
+
+    const decoded = decodePayloadForensics(payload);
+    expect(decoded.urlDecoded).toContain('../../etc/passwd');
+    expect(decoded.base64Matches.some((b) => b.decoded === '/bin/sh -c whoami')).toBe(true);
+    expect(decoded.jwt?.claims.role).toBe('superuser');
+    expect(decoded.entropyBitsPerChar).toBeGreaterThan(4.0);
+    expect(decoded.suspiciousIndicators).toContain('Shell Execution Primitive');
   });
 });

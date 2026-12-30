@@ -33,5 +33,7 @@ jobs:
       - name: Verify production bundle build
         run: npm run build
 
-      - name: Smoke test CLI entrypoint
-        run: npm run cli -- samples/nginx-access.log samples/auth.log --mitigate cloudflare
+      - name: Smoke test CLI & agent entrypoints
+        run: |
+          npm run cli -- samples/nginx-access.log samples/auth.log --mitigate cloudflare
+          npm run agent -- --help

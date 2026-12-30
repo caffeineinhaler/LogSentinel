@@ -21,3 +21,6 @@ Thumbs.db
 coverage/
 *.log
 !samples/*.log
+
+# Local agent / assistant config
+.claude/
