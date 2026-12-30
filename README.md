@@ -80,6 +80,20 @@ npm run cli -- samples/cloudflare-edge.json --sarif > report.sarif.json
 npm run cli -- samples/cloudflare-edge.json --redact > safe.log
 ```
 
+### 4. Ready-to-Upload Demo Files (`samples/demo/`)
+
+Drag any file below onto **Overview → Files & Live** on the website:
+
+| File | Scenario | Expected Verdict |
+| :--- | :--- | :--- |
+| [`01-healthy-baseline.log`](samples/demo/01-healthy-baseline.log) | Clean Nginx & public-key SSH traffic | `Clean` (`0` threats) |
+| [`02-ssh-takeover-breach.log`](samples/demo/02-ssh-takeover-breach.log) | SSH brute-force → takeover + `sudo` failure | `Breach Suspected` (`3` threats) |
+| [`03-web-exploit-jwt-obfuscated.log`](samples/demo/03-web-exploit-jwt-obfuscated.log) | Double-encoded LFI, SQLi, JNDI RCE, SSRF, Base64 + JWT | `Under Attack` (`12` threats) |
+| [`04-cloudflare-idor-graphql.json`](samples/demo/04-cloudflare-idor-graphql.json) | Cloudflare IDOR scraping + `/graphql` introspection probe | `Low Risk` (`2` threats) |
+| [`05a-multi-file-web.log`](samples/demo/05a-multi-file-web.log) + [`05b-multi-file-ssh-ufw.log`](samples/demo/05b-multi-file-ssh-ufw.log) | Upload both together for multi-service pivot detection | `Breach Suspected` (`5` threats) |
+| [`06-custom-pipe-format.log`](samples/demo/06-custom-pipe-format.log) | Pipe-delimited custom logs for **Rules → Schema Mapper** | Maps & flags leaks |
+| [`07-compressed-web-breach.log.gz`](samples/demo/07-compressed-web-breach.log.gz) | Native gzip log archive streamed directly in browser | `Under Attack` (`12` threats) |
+
 ---
 
 ## Preview
@@ -134,7 +148,7 @@ Every push runs [`ci.yml`](.github/workflows/ci.yml) (`typecheck`, `test`, `buil
 ├── bin/                 # Standalone CLI scanner and host collector entrypoint
 ├── docs/screenshots/    # UI screenshots
 ├── public/              # Static icon, manifest, and offline cache worker
-├── samples/             # Offline log fixtures for validation
+├── samples/             # Bundled test fixtures & ready-to-upload demo pack (samples/demo/)
 ├── server/              # Real-time Linux collector, /proc/net socket reader & OSINT proxy
 ├── src/
 │   ├── data/            # Validation scenarios

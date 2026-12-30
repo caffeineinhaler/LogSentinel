@@ -1,0 +1,10 @@
+Dec 31 01:15:40 web-edge-01 sshd[6102]: Failed password for root from 45.155.205.91 port 48001 ssh2
+Dec 31 01:15:42 web-edge-01 sshd[6102]: Failed password for root from 45.155.205.91 port 48002 ssh2
+Dec 31 01:15:44 web-edge-01 sshd[6102]: Failed password for root from 45.155.205.91 port 48003 ssh2
+Dec 31 01:15:46 web-edge-01 sshd[6102]: Failed password for root from 45.155.205.91 port 48004 ssh2
+Dec 31 01:15:48 web-edge-01 sshd[6102]: Failed password for root from 45.155.205.91 port 48005 ssh2
+Dec 31 01:15:52 web-edge-01 sshd[6102]: Accepted password for root from 45.155.205.91 port 48006 ssh2
+Dec 31 01:16:01 web-edge-01 kernel: [UFW BLOCK] IN=eth0 OUT= SRC=45.134.26.188 DST=10.0.2.15 PROTO=TCP SPT=51001 DPT=22 WINDOW=1024
+Dec 31 01:16:02 web-edge-01 kernel: [UFW BLOCK] IN=eth0 OUT= SRC=45.134.26.188 DST=10.0.2.15 PROTO=TCP SPT=51002 DPT=3306 WINDOW=1024
+Dec 31 01:16:03 web-edge-01 kernel: [UFW BLOCK] IN=eth0 OUT= SRC=45.134.26.188 DST=10.0.2.15 PROTO=TCP SPT=51003 DPT=5432 WINDOW=1024
+Dec 31 01:16:04 web-edge-01 kernel: [UFW BLOCK] IN=eth0 OUT= SRC=45.134.26.188 DST=10.0.2.15 PROTO=TCP SPT=51004 DPT=6379 WINDOW=1024

@@ -1,0 +1,6 @@
+127.0.0.1 - - [31/Dec/2026:01:00:01 +0000] "GET /healthz HTTP/1.1" 200 18 "-" "kube-probe/1.30"
+203.0.113.10 - - [31/Dec/2026:01:00:12 +0000] "GET / HTTP/1.1" 200 4812 "https://github.com/" "Mozilla/5.0"
+203.0.113.10 - - [31/Dec/2026:01:00:15 +0000] "GET /assets/index.css HTTP/1.1" 200 18420 "https://github.com/" "Mozilla/5.0"
+203.0.113.24 - - [31/Dec/2026:01:01:02 +0000] "GET /api/status HTTP/1.1" 200 112 "-" "Mozilla/5.0"
+Dec 31 01:01:20 app-01 sshd[2104]: Accepted publickey for ops from 10.0.4.12 port 52910 ssh2
+Dec 31 01:02:05 app-01 sshd[2118]: Disconnected from user ops 10.0.4.12 port 52910
