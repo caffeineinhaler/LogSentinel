@@ -1,0 +1,318 @@
+import { ALL_CATEGORIES, isIpAllowed, normalizeConfig } from './config.ts';
+import { correlateEvents } from './correlate.ts';
+import { parseLogs } from './parser.ts';
+import { evaluateEventRules } from './rules.ts';
+import type {
+  AnalysisConfig,
+  AnalysisReport,
+  Finding,
+  IpSummary,
+  LogEvent,
+  Severity,
+  ThreatCategory,
+  TimelineBucket,
+  Verdict,
+} from './types.ts';
+
+const SEVERITY_RANK: Record<Severity, number> = {
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+};
+
+function formatBucketLabel(ms: number, spanMs: number): string {
+  const d = new Date(ms);
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  const ss = String(d.getUTCSeconds()).padStart(2, '0');
+  if (spanMs >= 36 * 3600_000) {
+    const month = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(d.getUTCDate()).padStart(2, '0');
+    return `${month}-${day} ${hh}:${mm}`;
+  }
+  if (spanMs < 15 * 60_000) {
+    return `${hh}:${mm}:${ss}`;
+  }
+  return `${hh}:${mm}`;
+}
+
+function buildTimeline(events: LogEvent[], findings: Finding[]): TimelineBucket[] {
+  const timedEvents = events.filter((e) => e.timestampMs !== null);
+  if (timedEvents.length === 0) return [];
+
+  let minMs = Infinity;
+  let maxMs = -Infinity;
+  for (const ev of timedEvents) {
+    const t = ev.timestampMs!;
+    if (t < minMs) minMs = t;
+    if (t > maxMs) maxMs = t;
+  }
+
+  const spanMs = Math.max(1000, maxMs - minMs);
+  const bucketCount = timedEvents.length === 1 || spanMs <= 1000 ? 1 : Math.min(20, Math.max(6, Math.ceil(spanMs / 60_000) <= 20 ? Math.max(6, Math.ceil(spanMs / 60_000)) : 20));
+  const bucketSize = Math.max(1, Math.ceil((spanMs + 1) / bucketCount));
+
+  const buckets: TimelineBucket[] = Array.from({ length: bucketCount }, (_, idx) => {
+    const startMs = minMs + idx * bucketSize;
+    return {
+      bucketStartMs: startMs,
+      label: formatBucketLabel(startMs, spanMs),
+      totalEvents: 0,
+      critical: 0,
+      high: 0,
+      medium: 0,
+      low: 0,
+      totalThreats: 0,
+    };
+  });
+
+  for (const ev of timedEvents) {
+    const idx = Math.min(
+      bucketCount - 1,
+      Math.max(0, Math.floor((ev.timestampMs! - minMs) / bucketSize))
+    );
+    buckets[idx].totalEvents++;
+  }
+
+  for (const f of findings) {
+    if (f.allowlisted || f.timestampMs === null) continue;
+    const idx = Math.min(
+      bucketCount - 1,
+      Math.max(0, Math.floor((f.timestampMs - minMs) / bucketSize))
+    );
+    buckets[idx][f.severity]++;
+    buckets[idx].totalThreats++;
+  }
+
+  return buckets;
+}
+
+function buildIpSummaries(
+  events: LogEvent[],
+  findings: Finding[],
+  config: AnalysisConfig
+): IpSummary[] {
+  interface MutableIpState {
+    ip: string;
+    totalEvents: number;
+    threatCount: number;
+    rawRuleCounts: Map<string, number>;
+    riskScore: number;
+    maxSeverity: Severity;
+    categories: Set<ThreatCategory>;
+    firstMs: number | null;
+    lastMs: number | null;
+    firstIso: string;
+    lastIso: string;
+    allowlisted: boolean;
+  }
+
+  const map = new Map<string, MutableIpState>();
+
+  for (const ev of events) {
+    const ip = ev.sourceIp || 'local';
+    let state = map.get(ip);
+    if (!state) {
+      state = {
+        ip,
+        totalEvents: 0,
+        threatCount: 0,
+        rawRuleCounts: new Map(),
+        riskScore: 0,
+        maxSeverity: 'low',
+        categories: new Set(),
+        firstMs: ev.timestampMs,
+        lastMs: ev.timestampMs,
+        firstIso: ev.timestampIso,
+        lastIso: ev.timestampIso,
+        allowlisted: isIpAllowed(ip, config.allowlistIps),
+      };
+      map.set(ip, state);
+    }
+
+    state.totalEvents++;
+    if (ev.timestampMs !== null) {
+      if (state.firstMs === null || ev.timestampMs < state.firstMs) {
+        state.firstMs = ev.timestampMs;
+        state.firstIso = ev.timestampIso;
+      }
+      if (state.lastMs === null || ev.timestampMs > state.lastMs) {
+        state.lastMs = ev.timestampMs;
+        state.lastIso = ev.timestampIso;
+      }
+    }
+  }
+
+  for (const f of findings) {
+    const state = map.get(f.sourceIp);
+    if (!state) continue;
+    state.threatCount++;
+    state.categories.add(f.category);
+    if (SEVERITY_RANK[f.severity] > SEVERITY_RANK[state.maxSeverity]) {
+      state.maxSeverity = f.severity;
+    }
+
+    // Apply diminishing returns on repeats of the exact same rule so diverse
+    // multi-vector attacks rank higher while avoiding single-rule score inflation.
+    const hits = (state.rawRuleCounts.get(f.ruleId) ?? 0) + 1;
+    state.rawRuleCounts.set(f.ruleId, hits);
+    const weightFactor = hits === 1 ? 1 : hits <= 3 ? 0.5 : 0.2;
+    state.riskScore += Math.round(f.score * weightFactor);
+  }
+
+  const summaries: IpSummary[] = [];
+  for (const st of map.values()) {
+    if (st.threatCount === 0 && st.ip === 'local') continue;
+    const cappedScore = Math.min(500, st.riskScore);
+    summaries.push({
+      ip: st.ip,
+      totalEvents: st.totalEvents,
+      threatCount: st.threatCount,
+      riskScore: cappedScore,
+      maxSeverity: st.maxSeverity,
+      categories: Array.from(st.categories),
+      firstSeenIso: st.firstIso,
+      lastSeenIso: st.lastIso,
+      allowlisted: st.allowlisted,
+      recommendedBan:
+        !st.allowlisted && st.ip !== 'local' && cappedScore >= config.autoBanScore,
+    });
+  }
+
+  summaries.sort((a, b) => {
+    if (b.riskScore !== a.riskScore) return b.riskScore - a.riskScore;
+    if (b.threatCount !== a.threatCount) return b.threatCount - a.threatCount;
+    return b.totalEvents - a.totalEvents;
+  });
+
+  return summaries;
+}
+
+function computeVerdict(
+  activeFindings: Finding[],
+  flaggedIps: number,
+  compromiseDetected: boolean
+): Verdict {
+  if (compromiseDetected) return 'compromise_suspected';
+  const criticalCount = activeFindings.filter((f) => f.severity === 'critical').length;
+  if (criticalCount > 0 || flaggedIps >= 3 || activeFindings.length >= 10) {
+    return 'under_attack';
+  }
+  if (activeFindings.length > 0) return 'suspicious';
+  return 'clean';
+}
+
+/**
+ * Pure end-to-end log threat analyzer. Deterministic, side-effect-free,
+ * and shared identically across browser UI, Web Worker, CLI, and automated tests.
+ */
+export function analyzeLogs(
+  rawText: string,
+  partialConfig?: Partial<AnalysisConfig>,
+  referenceYear?: number
+): AnalysisReport {
+  const start = performance.now();
+  const config = normalizeConfig(partialConfig);
+  const warnings: string[] = [];
+
+  const parsed = parseLogs(rawText, config.format, config.maxInputBytes, referenceYear);
+  if (parsed.truncatedBytes) {
+    warnings.push(
+      `Input exceeded ${(config.maxInputBytes / (1024 * 1024)).toFixed(1)} MB limit and was safely truncated.`
+    );
+  }
+  if (parsed.malformedLines > 0 && parsed.parsedLines === 0) {
+    warnings.push(
+      'No log lines matched Nginx/Apache, SSH auth.log, or JSONL formats. Try changing Parser Format in Parameters.'
+    );
+  }
+
+  const ruleResult = evaluateEventRules(parsed.events, config);
+  const corrResult = correlateEvents(parsed.events, config);
+  warnings.push(...ruleResult.warnings, ...corrResult.warnings);
+
+  const allFindings = [...corrResult.findings, ...ruleResult.findings];
+  allFindings.sort((a, b) => {
+    if (a.allowlisted !== b.allowlisted) return a.allowlisted ? 1 : -1;
+    const sevDiff = SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity];
+    if (sevDiff !== 0) return sevDiff;
+    return a.lineNumber - b.lineNumber;
+  });
+
+  const activeFindings = allFindings.filter((f) => !f.allowlisted);
+  const allowlistedEvents = parsed.events.filter((e) =>
+    isIpAllowed(e.sourceIp, config.allowlistIps)
+  ).length;
+
+  const categoryCounts: Record<ThreatCategory, number> = {
+    ssh_bruteforce: 0,
+    credential_stuffing: 0,
+    sqli: 0,
+    path_traversal: 0,
+    xss_probe: 0,
+    command_injection: 0,
+    scanner_probe: 0,
+    rate_burst: 0,
+    privilege_escalation: 0,
+    custom_rule: 0,
+  };
+  for (const cat of ALL_CATEGORIES) {
+    categoryCounts[cat] = 0;
+  }
+
+  let criticalCount = 0;
+  let highCount = 0;
+  let mediumCount = 0;
+  let lowCount = 0;
+
+  for (const f of activeFindings) {
+    categoryCounts[f.category]++;
+    if (f.severity === 'critical') criticalCount++;
+    else if (f.severity === 'high') highCount++;
+    else if (f.severity === 'medium') mediumCount++;
+    else lowCount++;
+  }
+
+  const ipSummaries = buildIpSummaries(parsed.events, allFindings, config);
+  const timeline = buildTimeline(parsed.events, allFindings);
+
+  const flaggedIps = ipSummaries.filter((ip) => !ip.allowlisted && ip.threatCount > 0).length;
+  const recommendedBans = ipSummaries.filter((ip) => ip.recommendedBan).length;
+  const uniqueIps = new Set(parsed.events.map((e) => e.sourceIp).filter((ip) => ip !== 'local')).size;
+
+  const truncatedFindings = allFindings.length > config.maxFindings;
+  const findings = truncatedFindings
+    ? allFindings.slice(0, config.maxFindings)
+    : allFindings;
+
+  const verdict = computeVerdict(activeFindings, flaggedIps, corrResult.compromiseDetected);
+  const durationMs = Math.max(0.1, Number((performance.now() - start).toFixed(2)));
+
+  return {
+    summary: {
+      totalLines: parsed.totalLines,
+      parsedLines: parsed.parsedLines,
+      malformedLines: parsed.malformedLines,
+      allowlistedEvents,
+      totalThreats: activeFindings.length,
+      criticalCount,
+      highCount,
+      mediumCount,
+      lowCount,
+      uniqueIps,
+      flaggedIps,
+      recommendedBans,
+      durationMs,
+      detectedFormat: parsed.detectedFormat,
+      truncatedFindings,
+      verdict,
+    },
+    findings,
+    ipSummaries,
+    timeline,
+    categoryCounts,
+    configUsed: config,
+    warnings,
+  };
+}
