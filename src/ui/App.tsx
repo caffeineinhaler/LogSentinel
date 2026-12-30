@@ -11,11 +11,14 @@ import {
 import { generateStressLog, SAMPLE_DATASETS } from '../data/samples.ts';
 import { analyzeLogs } from '../engine/analyzer.ts';
 import { DEFAULT_CONFIG, normalizeConfig } from '../engine/config.ts';
-import type { AnalysisConfig, AnalysisReport } from '../engine/types.ts';
-import { LogAnalyzerClient } from '../worker/client.ts';
+import { generateMarkdownReport } from '../engine/reportExport.ts';
+import type { AnalysisConfig, AnalysisReport, TimelineBucket } from '../engine/types.ts';
+import { LogAnalyzerClient, readFileWithProgress } from '../worker/client.ts';
 import { FindingsTable } from './components/FindingsTable.tsx';
-import { HeaderBar } from './components/HeaderBar.tsx';
+import { HeaderBar, type ViewMode } from './components/HeaderBar.tsx';
+import { HowItWorksDialog } from './components/HowItWorksDialog.tsx';
 import { UploadIcon } from './components/Icons.tsx';
+import { IncidentNarrative, type AnalysisSnapshot } from './components/IncidentNarrative.tsx';
 import { IpLeaderboard } from './components/IpLeaderboard.tsx';
 import { MitigationPanel } from './components/MitigationPanel.tsx';
 import { ParametersDialog } from './components/ParametersDialog.tsx';
@@ -23,6 +26,7 @@ import { SummaryMetrics } from './components/SummaryMetrics.tsx';
 import { TimelineChart } from './components/TimelineChart.tsx';
 
 const CONFIG_STORAGE_KEY = 'logsentinel-config-v1';
+const HIDE_GUIDE_KEY = 'logsentinel-hide-guide-v1';
 
 function loadInitialConfig(): AnalysisConfig {
   try {
@@ -45,6 +49,14 @@ function loadInitialConfig(): AnalysisConfig {
     // Ignore storage errors
   }
   return DEFAULT_CONFIG;
+}
+
+function readHideGuide(): boolean {
+  try {
+    return localStorage.getItem(HIDE_GUIDE_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 function countCustomModifications(cfg: AnalysisConfig): number {
@@ -71,8 +83,11 @@ function countCustomModifications(cfg: AnalysisConfig): number {
 export function App() {
   const fileInputId = useId();
   const rawInputId = useId();
+  const streamProgressId = useId();
 
   const [config, setConfig] = useState<AnalysisConfig>(() => loadInitialConfig());
+  const [viewMode, setViewMode] = useState<ViewMode>('guided');
+  const [guideHidden, setGuideHidden] = useState<boolean>(() => readHideGuide());
   const [activeSampleId, setActiveSampleId] = useState<string>(SAMPLE_DATASETS[0].id);
   const [sourceLabel, setSourceLabel] = useState<string>(SAMPLE_DATASETS[0].label);
   const [rawLogs, setRawLogs] = useState<string>(SAMPLE_DATASETS[0].logs);
@@ -80,19 +95,25 @@ export function App() {
     analyzeLogs(SAMPLE_DATASETS[0].logs, loadInitialConfig())
   );
   const [analyzing, setAnalyzing] = useState(false);
+  const [streamProgress, setStreamProgress] = useState<number | null>(null);
   const [showRawEditor, setShowRawEditor] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [paramsOpen, setParamsOpen] = useState(false);
+  const [howOpen, setHowOpen] = useState(false);
   const [ipFilter, setIpFilter] = useState('');
+  const [selectedBucket, setSelectedBucket] = useState<TimelineBucket | null>(null);
+  const [snapshot, setSnapshot] = useState<AnalysisSnapshot | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
 
   const clientRef = useRef<LogAnalyzerClient | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const readAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const client = new LogAnalyzerClient();
     clientRef.current = client;
     return () => {
+      readAbortRef.current?.abort();
       client.dispose();
       clientRef.current = null;
     };
@@ -133,36 +154,67 @@ export function App() {
   const customParamCount = useMemo(() => countCustomModifications(config), [config]);
 
   const handleSelectSample = (sampleId: string) => {
+    readAbortRef.current?.abort();
+    setStreamProgress(null);
     const found = SAMPLE_DATASETS.find((s) => s.id === sampleId);
     if (!found) return;
     setActiveSampleId(found.id);
     setSourceLabel(found.label);
     setIpFilter('');
+    setSelectedBucket(null);
     setRawLogs(found.logs);
     setStatusMessage(`Loaded ${found.label} dataset.`);
   };
 
   const handleRunStressBenchmark = () => {
+    readAbortRef.current?.abort();
+    setStreamProgress(null);
     const generated = generateStressLog(5000);
     setActiveSampleId('benchmark');
     setSourceLabel('5,000-Line Stress Benchmark');
     setIpFilter('');
+    setSelectedBucket(null);
     setRawLogs(generated);
     setStatusMessage('Running 5,000-line stress benchmark in Web Worker.');
   };
 
-  const ingestFile = useCallback(async (file: File) => {
-    if (file.size > 15 * 1024 * 1024) {
-      setStatusMessage('File exceeds 15 MB limit; reading first 10 MB.');
-    }
-    const slice = file.slice(0, 10 * 1024 * 1024);
-    const text = await slice.text();
-    setActiveSampleId('custom-file');
-    setSourceLabel(file.name);
-    setIpFilter('');
-    setRawLogs(text);
-    setStatusMessage(`Loaded ${file.name} for analysis.`);
-  }, []);
+  const ingestFile = useCallback(
+    async (file: File) => {
+      readAbortRef.current?.abort();
+      const controller = new AbortController();
+      readAbortRef.current = controller;
+      setStreamProgress(0);
+
+      try {
+        const { text, truncated } = await readFileWithProgress(
+          file,
+          config.maxInputBytes,
+          (pct) => setStreamProgress(pct),
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
+        setActiveSampleId('custom-file');
+        setSourceLabel(file.name);
+        setIpFilter('');
+        setSelectedBucket(null);
+        setRawLogs(text);
+        setStatusMessage(
+          truncated
+            ? `Loaded first ${(config.maxInputBytes / (1024 * 1024)).toFixed(0)} MB of ${file.name}.`
+            : `Loaded ${file.name} for analysis.`
+        );
+      } catch (err) {
+        if ((err as Error)?.name !== 'AbortError') {
+          setStatusMessage(`Failed to read ${file.name}.`);
+        }
+      } finally {
+        if (readAbortRef.current === controller) {
+          setStreamProgress(null);
+        }
+      }
+    },
+    [config.maxInputBytes]
+  );
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -203,6 +255,22 @@ export function App() {
     setStatusMessage('Downloaded JSON analysis report.');
   };
 
+  const handleDownloadMarkdown = () => {
+    const md = generateMarkdownReport(report, sourceLabel);
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'logsentinel-incident-brief.md';
+    a.click();
+    URL.revokeObjectURL(url);
+    setStatusMessage('Downloaded Executive Markdown incident brief.');
+  };
+
+  const handlePrintPdf = () => {
+    window.print();
+  };
+
   const handleCopyShareLink = async (cfg: AnalysisConfig) => {
     try {
       const json = JSON.stringify(cfg);
@@ -216,24 +284,64 @@ export function App() {
     }
   };
 
+  const handleDismissGuide = () => {
+    setGuideHidden(true);
+    try {
+      localStorage.setItem(HIDE_GUIDE_KEY, '1');
+    } catch {
+      // Ignore
+    }
+  };
+
   return (
     <>
       <a href="#main-content" className="skip-link visually-hidden">
         Skip to main content
       </a>
 
-      {/* Centralized polite status live region */}
       <div role="status" aria-live="polite" className="visually-hidden">
         {statusMessage}
       </div>
 
       <HeaderBar
+        viewMode={viewMode}
+        onViewModeChange={setViewMode}
         customParamCount={customParamCount}
         onOpenParams={() => setParamsOpen(true)}
+        onOpenHowItWorks={() => setHowOpen(true)}
+        onDownloadMarkdown={handleDownloadMarkdown}
         onDownloadReport={handleDownloadReport}
+        onPrintPdf={handlePrintPdf}
       />
 
       <main id="main-content" className="app-main" tabIndex={-1}>
+        {/* Compact Dismissible Quick-Start Guide */}
+        {!guideHidden && (
+          <section className="quick-guide-banner no-print" aria-label="Quick start guide">
+            <div className="quick-guide-steps">
+              <span>
+                <span className="guide-step-num">1</span>
+                Pick an attack sample or drop your own <code>.log</code> file
+              </span>
+              <span>
+                <span className="guide-step-num">2</span>
+                Read the <strong>Plain-English Brief</strong> &amp; highlighted log evidence
+              </span>
+              <span>
+                <span className="guide-step-num">3</span>
+                Tune thresholds in <strong>Parameters</strong> or copy UFW / Fail2Ban block rules
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={handleDismissGuide}
+            >
+              Dismiss
+            </button>
+          </section>
+        )}
+
         {/* Log Ingestion & Sample Selector */}
         <section className="panel source-panel" aria-label="Log input and sample datasets">
           <div className="panel-header" style={{ marginBlockEnd: 0 }}>
@@ -293,10 +401,10 @@ export function App() {
               <UploadIcon />
               <div style={{ minInlineSize: 0 }}>
                 <div style={{ fontSize: '0.85rem', fontWeight: 600 }}>
-                  Drop Nginx, Apache, SSH <span className="mono">auth.log</span>, or JSONL files here
+                  Drop Nginx, Apache, SSH <span className="mono">auth.log</span>, UFW, or JSONL files (up to 50 MB streamed)
                 </div>
                 <div className="panel-subtitle mono" style={{ fontSize: '0.75rem' }}>
-                  Active Policy: SSH &ge;{config.bruteForceThreshold} in {config.bruteForceWindowSec}s
+                  Policy: SSH &ge;{config.bruteForceThreshold} in {config.bruteForceWindowSec}s
                   &middot; Burst &ge;{config.burstThreshold}/{config.burstWindowSec}s &middot;
                   Auto-Ban &ge;{config.autoBanScore}
                 </div>
@@ -329,6 +437,20 @@ export function App() {
             </div>
           </div>
 
+          {streamProgress !== null && (
+            <div className="stream-progress-wrap">
+              <label htmlFor={streamProgressId} className="panel-subtitle tabular">
+                Streaming log file ({streamProgress}%)…
+              </label>
+              <progress
+                id={streamProgressId}
+                className="stream-progress"
+                max={100}
+                value={streamProgress}
+              />
+            </div>
+          )}
+
           {showRawEditor && (
             <div className="field-group">
               <label htmlFor={rawInputId}>
@@ -341,6 +463,7 @@ export function App() {
                 onChange={(e) => {
                   setActiveSampleId('custom-paste');
                   setSourceLabel('Custom Pasted Log');
+                  setSelectedBucket(null);
                   setRawLogs(e.target.value);
                 }}
                 spellCheck={false}
@@ -360,9 +483,39 @@ export function App() {
         {/* Summary KPI Cards */}
         <SummaryMetrics summary={report.summary} analyzing={analyzing} />
 
-        {/* Analytics Timeline + IP Risk Leaderboard */}
+        {/* Plain-English Incident Narrative + Snapshot Comparison */}
+        <IncidentNarrative
+          narrative={report.narrative}
+          currentSummary={report.summary}
+          snapshot={snapshot}
+          onSaveSnapshot={() => {
+            setSnapshot({
+              label: sourceLabel,
+              summary: report.summary,
+              savedAt: new Date().toLocaleTimeString(),
+            });
+            setStatusMessage('Saved baseline snapshot for comparison.');
+          }}
+          onClearSnapshot={() => {
+            setSnapshot(null);
+            setStatusMessage('Cleared baseline snapshot.');
+          }}
+        />
+
+        {/* Interactive Timeline + IP Risk Leaderboard */}
         <div className="analytics-grid">
-          <TimelineChart timeline={report.timeline} />
+          <TimelineChart
+            timeline={report.timeline}
+            selectedBucket={selectedBucket}
+            onSelectBucket={(b) => {
+              setSelectedBucket(b);
+              setStatusMessage(
+                b
+                  ? `Filtered findings to time window ${b.label} UTC.`
+                  : 'Cleared time window filter.'
+              );
+            }}
+          />
           <IpLeaderboard
             ipSummaries={report.ipSummaries}
             autoBanScore={config.autoBanScore}
@@ -376,6 +529,11 @@ export function App() {
         <FindingsTable
           findings={report.findings}
           truncatedFindings={report.summary.truncatedFindings}
+          viewMode={viewMode}
+          activeBucket={selectedBucket}
+          onClearBucket={() => setSelectedBucket(null)}
+          malformedLines={report.summary.malformedLines}
+          unparsedSamples={report.unparsedSamples}
           ipFilter={ipFilter}
           onIpFilterChange={setIpFilter}
           onToggleAllowlist={handleToggleAllowlist}
@@ -395,13 +553,16 @@ export function App() {
           <strong>LogSentinel</strong> &mdash; Client-side Web Worker + Node CLI Mini-SIEM. Zero telemetry, zero external uploads.
         </span>
         <span className="mono">
-          Supports Nginx/Apache &middot; OpenSSH auth.log &middot; JSONL
+          Supports Nginx/Apache &middot; OpenSSH auth.log &middot; UFW Firewall &middot; JSONL
         </span>
       </footer>
 
       <ParametersDialog
         open={paramsOpen}
         config={config}
+        rawLogs={rawLogs}
+        currentThreats={report.summary.totalThreats}
+        currentBans={report.summary.recommendedBans}
         onClose={() => setParamsOpen(false)}
         onApply={(next) => {
           setConfig(next);
@@ -409,6 +570,8 @@ export function App() {
         }}
         onCopyShareLink={(cfg) => void handleCopyShareLink(cfg)}
       />
+
+      <HowItWorksDialog open={howOpen} onClose={() => setHowOpen(false)} />
     </>
   );
 }

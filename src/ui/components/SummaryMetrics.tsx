@@ -15,8 +15,9 @@ const VERDICT_LABEL: Record<Verdict, string> = {
 const FORMAT_LABEL: Record<AnalysisSummary['detectedFormat'], string> = {
   nginx: 'Nginx / Apache HTTP',
   ssh_auth: 'OpenSSH / auth.log',
+  ufw: 'UFW Firewall Log',
   jsonl: 'Structured JSONL',
-  mixed: 'Mixed (HTTP + SSH)',
+  mixed: 'Mixed (Multi-Source)',
   unknown: 'Unrecognized Format',
 };
 

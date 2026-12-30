@@ -3,10 +3,17 @@ import type { TimelineBucket } from '../../engine/types.ts';
 
 interface TimelineChartProps {
   timeline: TimelineBucket[];
+  selectedBucket: TimelineBucket | null;
+  onSelectBucket: (bucket: TimelineBucket | null) => void;
 }
 
-export function TimelineChart({ timeline }: TimelineChartProps) {
+export function TimelineChart({
+  timeline,
+  selectedBucket,
+  onSelectBucket,
+}: TimelineChartProps) {
   const [showTable, setShowTable] = useState(false);
+  const [hoveredBucket, setHoveredBucket] = useState<TimelineBucket | null>(null);
   const titleId = useId();
 
   const maxThreats = Math.max(1, ...timeline.map((b) => b.totalThreats));
@@ -32,26 +39,39 @@ export function TimelineChart({ timeline }: TimelineChartProps) {
     })
     .join(' ');
 
+  const activeInspect = hoveredBucket ?? selectedBucket;
+
   return (
     <section className="panel isolated-section" aria-labelledby={titleId}>
       <div className="panel-header">
         <div>
           <h2 id={titleId}>Attack &amp; Traffic Timeline</h2>
           <p className="panel-subtitle">
-            Stacked threat severity volume overlaid with normalized traffic density.
+            Click or activate any time bar to filter the Findings table to that window.
           </p>
         </div>
 
-        {timeline.length > 0 && (
-          <button
-            type="button"
-            className="btn btn-sm"
-            aria-expanded={showTable}
-            onClick={() => setShowTable((v) => !v)}
-          >
-            {showTable ? 'View Chart' : 'View Data Table'}
-          </button>
-        )}
+        <div className="header-actions no-print">
+          {selectedBucket && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => onSelectBucket(null)}
+            >
+              Clear Window ({selectedBucket.label})
+            </button>
+          )}
+          {timeline.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-expanded={showTable}
+              onClick={() => setShowTable((v) => !v)}
+            >
+              {showTable ? 'View Chart' : 'View Data Table'}
+            </button>
+          )}
+        </div>
       </div>
 
       {timeline.length === 0 ? (
@@ -105,7 +125,6 @@ export function TimelineChart({ timeline }: TimelineChartProps) {
               Threat severity distribution and event traffic across {timeline.length} intervals
             </title>
 
-            {/* Horizontal grid lines */}
             {(maxThreats <= 1 ? [0, 1] : [0, 0.5, 1]).map((ratio) => {
               const y = padTop + plotH * (1 - ratio);
               const val = Math.round(maxThreats * ratio);
@@ -132,9 +151,9 @@ export function TimelineChart({ timeline }: TimelineChartProps) {
               );
             })}
 
-            {/* Stacked severity bars */}
             {timeline.map((b, i) => {
               const x = padLeft + i * stepW + (stepW - barW) / 2;
+              const isSelected = selectedBucket?.bucketStartMs === b.bucketStartMs;
               const segments: Array<{ count: number; color: string }> = [
                 { count: b.low, color: 'var(--sev-low)' },
                 { count: b.medium, color: 'var(--sev-medium)' },
@@ -144,7 +163,33 @@ export function TimelineChart({ timeline }: TimelineChartProps) {
               let currentY = padTop + plotH;
 
               return (
-                <g key={b.bucketStartMs}>
+                <g
+                  key={b.bucketStartMs}
+                  className="timeline-bar-group"
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={isSelected}
+                  aria-label={`Filter time bucket ${b.label} UTC: ${b.totalThreats} threats across ${b.totalEvents} events`}
+                  onMouseEnter={() => setHoveredBucket(b)}
+                  onMouseLeave={() => setHoveredBucket(null)}
+                  onFocus={() => setHoveredBucket(b)}
+                  onBlur={() => setHoveredBucket(null)}
+                  onClick={() => onSelectBucket(isSelected ? null : b)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectBucket(isSelected ? null : b);
+                    }
+                  }}
+                >
+                  <rect
+                    x={padLeft + i * stepW}
+                    y={padTop}
+                    width={stepW}
+                    height={plotH}
+                    fill={isSelected ? 'var(--accent-tint)' : 'transparent'}
+                    rx="3"
+                  />
                   {segments.map((seg, sIdx) => {
                     if (seg.count === 0) return null;
                     const h = Math.max(2, (seg.count / maxThreats) * plotH);
@@ -158,9 +203,7 @@ export function TimelineChart({ timeline }: TimelineChartProps) {
                         height={h}
                         rx="2"
                         fill={seg.color}
-                      >
-                        <title>{`${b.label} UTC — ${b.totalThreats} threats (${b.critical} crit, ${b.high} high, ${b.medium} med, ${b.low} low) / ${b.totalEvents} events`}</title>
-                      </rect>
+                      />
                     );
                   })}
                   {(timeline.length <= 10 || i % Math.ceil(timeline.length / 6) === 0) && (
@@ -178,7 +221,6 @@ export function TimelineChart({ timeline }: TimelineChartProps) {
               );
             })}
 
-            {/* Traffic volume trendline */}
             {timeline.length > 1 && (
               <polyline
                 fill="none"
@@ -188,9 +230,25 @@ export function TimelineChart({ timeline }: TimelineChartProps) {
                 strokeLinecap="round"
                 opacity="0.7"
                 points={totalLinePoints}
+                pointerEvents="none"
               />
             )}
           </svg>
+
+          <div className="timeline-bucket-bar">
+            {activeInspect ? (
+              <span className="tabular">
+                <strong>{activeInspect.label} UTC</strong> &mdash;{' '}
+                {activeInspect.totalThreats} threats ({activeInspect.critical} crit,{' '}
+                {activeInspect.high} high, {activeInspect.medium} med, {activeInspect.low} low)
+                across {activeInspect.totalEvents} log events
+              </span>
+            ) : (
+              <span style={{ color: 'var(--ink-secondary)' }}>
+                Hover, focus, or tap a time bar to inspect counts and filter findings.
+              </span>
+            )}
+          </div>
 
           <figcaption className="chart-legend">
             <span className="legend-item">

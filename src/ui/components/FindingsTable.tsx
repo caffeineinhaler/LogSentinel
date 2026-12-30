@@ -1,11 +1,29 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ALL_CATEGORIES } from '../../engine/config.ts';
-import type { Finding, Severity, ThreatCategory } from '../../engine/types.ts';
+import {
+  ALL_CATEGORIES,
+  CATEGORY_DISPLAY_NAMES,
+  IP_SCOPE_LABEL,
+} from '../../engine/config.ts';
+import type {
+  Finding,
+  ImpactTag,
+  Severity,
+  ThreatCategory,
+  TimelineBucket,
+  UnparsedLineSample,
+} from '../../engine/types.ts';
+import type { ViewMode } from './HeaderBar.tsx';
+import { HighlightSnippet } from './HighlightSnippet.tsx';
 import { SortArrowIcon } from './Icons.tsx';
 
 interface FindingsTableProps {
   findings: Finding[];
   truncatedFindings: boolean;
+  viewMode: ViewMode;
+  activeBucket: TimelineBucket | null;
+  onClearBucket: () => void;
+  malformedLines: number;
+  unparsedSamples: UnparsedLineSample[];
   ipFilter: string;
   onIpFilterChange: (ip: string) => void;
   onToggleAllowlist: (ip: string) => void;
@@ -22,24 +40,33 @@ const SEVERITY_ORDER: Record<Severity, number> = {
   critical: 4,
 };
 
-const CATEGORY_LABELS: Record<ThreatCategory, string> = {
-  ssh_bruteforce: 'SSH Brute-Force',
-  credential_stuffing: 'Credential Stuffing',
-  sqli: 'SQL Injection',
-  path_traversal: 'Path Traversal',
-  xss_probe: 'XSS Probe',
-  command_injection: 'Command Injection',
-  scanner_probe: 'Scanner / Recon',
-  rate_burst: 'Rate Burst',
-  privilege_escalation: 'Privilege Escalation',
-  custom_rule: 'Custom Rule',
-};
+function formatImpactLabel(tag: ImpactTag, httpStatus?: number): string | null {
+  switch (tag) {
+    case 'potential_hit':
+      return `HTTP ${httpStatus ?? 200} · Potential Hit`;
+    case 'server_error':
+      return `HTTP ${httpStatus ?? 500} · Server Error`;
+    case 'blocked':
+      return httpStatus ? `HTTP ${httpStatus} · Blocked` : 'Blocked at Edge';
+    case 'auth_compromised':
+      return 'Login Succeeded After Brute-Force';
+    case 'auth_failed':
+      return 'Authentication Rejected';
+    default:
+      return null;
+  }
+}
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 export function FindingsTable({
   findings,
   truncatedFindings,
+  viewMode,
+  activeBucket,
+  onClearBucket,
+  malformedLines,
+  unparsedSamples,
   ipFilter,
   onIpFilterChange,
   onToggleAllowlist,
@@ -51,6 +78,7 @@ export function FindingsTable({
   const catSelectId = useId();
   const allowId = useId();
   const dialogHeadingId = useId();
+  const unparsedHeadingId = useId();
 
   const [search, setSearch] = useState('');
   const [severityFilter, setSeverityFilter] = useState<'all' | Severity>('all');
@@ -61,7 +89,9 @@ export function FindingsTable({
   const [sortDir, setSortDir] = useState<SortDirection>('descending');
 
   const [inspectedFinding, setInspectedFinding] = useState<Finding | null>(null);
+  const [unparsedOpen, setUnparsedOpen] = useState(false);
   const inspectDialogRef = useRef<HTMLDialogElement>(null);
+  const unparsedDialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     const dialog = inspectDialogRef.current;
@@ -73,15 +103,35 @@ export function FindingsTable({
     }
   }, [inspectedFinding]);
 
+  useEffect(() => {
+    const dialog = unparsedDialogRef.current;
+    if (!dialog) return;
+    if (unparsedOpen && !dialog.open) {
+      dialog.showModal();
+    } else if (!unparsedOpen && dialog.open) {
+      dialog.close();
+    }
+  }, [unparsedOpen]);
+
   const filteredAndSorted = useMemo(() => {
     const needle = search.trim().toLowerCase();
     const filtered = findings.filter((f) => {
       if (!showAllowlisted && f.allowlisted) return false;
       if (ipFilter && f.sourceIp !== ipFilter) return false;
+      if (activeBucket) {
+        if (
+          f.timestampMs === null ||
+          f.timestampMs < activeBucket.bucketStartMs ||
+          f.timestampMs >= activeBucket.bucketEndMs
+        ) {
+          return false;
+        }
+      }
       if (severityFilter !== 'all' && f.severity !== severityFilter) return false;
       if (categoryFilter !== 'all' && f.category !== categoryFilter) return false;
       if (needle) {
-        const hay = `${f.sourceIp} ${f.ruleName} ${f.ruleId} ${f.evidence} ${f.rawSnippet}`.toLowerCase();
+        const hay =
+          `${f.sourceIp} ${f.ruleName} ${f.ruleId} ${f.mitreId} ${f.plainSummary} ${f.evidence} ${f.rawSnippet}`.toLowerCase();
         if (!hay.includes(needle)) return false;
       }
       return true;
@@ -114,6 +164,7 @@ export function FindingsTable({
     findings,
     showAllowlisted,
     ipFilter,
+    activeBucket,
     severityFilter,
     categoryFilter,
     search,
@@ -129,6 +180,13 @@ export function FindingsTable({
     onStatusAnnounce(`Sorted findings by ${label}, ${nextDir}, ${filteredAndSorted.length} rows`);
   };
 
+  const hasActiveFilters =
+    Boolean(ipFilter) ||
+    Boolean(activeBucket) ||
+    Boolean(search) ||
+    severityFilter !== 'all' ||
+    categoryFilter !== 'all';
+
   return (
     <section className="panel isolated-section" aria-labelledby={headingId}>
       <div className="panel-header">
@@ -138,35 +196,48 @@ export function FindingsTable({
             Showing {filteredAndSorted.length.toLocaleString()} of{' '}
             {findings.length.toLocaleString()} findings
             {truncatedFindings ? ' (capped by Max Findings parameter)' : ''}
-            {ipFilter ? ` · Filtered to IP ${ipFilter}` : ''}
+            {ipFilter ? ` · IP ${ipFilter}` : ''}
+            {activeBucket ? ` · Window ${activeBucket.label} UTC` : ''}
           </p>
         </div>
 
-        {(ipFilter || search || severityFilter !== 'all' || categoryFilter !== 'all') && (
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => {
-              onIpFilterChange('');
-              setSearch('');
-              setSeverityFilter('all');
-              setCategoryFilter('all');
-            }}
-          >
-            Reset Filters
-          </button>
-        )}
+        <div className="header-actions no-print">
+          {malformedLines > 0 && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setUnparsedOpen(true)}
+            >
+              Inspect {malformedLines} Unparsed Line{malformedLines > 1 ? 's' : ''}
+            </button>
+          )}
+          {hasActiveFilters && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                onIpFilterChange('');
+                onClearBucket();
+                setSearch('');
+                setSeverityFilter('all');
+                setCategoryFilter('all');
+              }}
+            >
+              Reset Filters
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="filters-bar">
         <label htmlFor={searchId} className="visually-hidden">
-          Search findings by IP, rule, or payload
+          Search findings by IP, rule, MITRE ID, or payload
         </label>
         <input
           id={searchId}
           type="search"
           className="filter-input"
-          placeholder="Filter by IP, rule, path, or raw log snippet…"
+          placeholder="Search IP, rule, MITRE ID, plain explanation, or payload…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -199,7 +270,7 @@ export function FindingsTable({
           <option value="all">All Categories</option>
           {ALL_CATEGORIES.map((cat) => (
             <option key={cat} value={cat}>
-              {CATEGORY_LABELS[cat]}
+              {CATEGORY_DISPLAY_NAMES[cat]}
             </option>
           ))}
         </select>
@@ -232,10 +303,7 @@ export function FindingsTable({
             </caption>
             <thead>
               <tr>
-                <th
-                  scope="col"
-                  aria-sort={sortKey === 'line' ? sortDir : undefined}
-                >
+                <th scope="col" aria-sort={sortKey === 'line' ? sortDir : undefined}>
                   <button
                     type="button"
                     className="sort-btn"
@@ -246,10 +314,7 @@ export function FindingsTable({
                     <SortArrowIcon className="sort-icon" />
                   </button>
                 </th>
-                <th
-                  scope="col"
-                  aria-sort={sortKey === 'severity' ? sortDir : undefined}
-                >
+                <th scope="col" aria-sort={sortKey === 'severity' ? sortDir : undefined}>
                   <button
                     type="button"
                     className="sort-btn"
@@ -260,10 +325,7 @@ export function FindingsTable({
                     <SortArrowIcon className="sort-icon" />
                   </button>
                 </th>
-                <th
-                  scope="col"
-                  aria-sort={sortKey === 'ip' ? sortDir : undefined}
-                >
+                <th scope="col" aria-sort={sortKey === 'ip' ? sortDir : undefined}>
                   <button
                     type="button"
                     className="sort-btn"
@@ -274,10 +336,7 @@ export function FindingsTable({
                     <SortArrowIcon className="sort-icon" />
                   </button>
                 </th>
-                <th
-                  scope="col"
-                  aria-sort={sortKey === 'rule' ? sortDir : undefined}
-                >
+                <th scope="col" aria-sort={sortKey === 'rule' ? sortDir : undefined}>
                   <button
                     type="button"
                     className="sort-btn"
@@ -288,11 +347,10 @@ export function FindingsTable({
                     <SortArrowIcon className="sort-icon" />
                   </button>
                 </th>
-                <th scope="col">Evidence</th>
-                <th
-                  scope="col"
-                  aria-sort={sortKey === 'count' ? sortDir : undefined}
-                >
+                <th scope="col">
+                  {viewMode === 'guided' ? 'What Happened & Log Evidence' : 'Evidence & Payload'}
+                </th>
+                <th scope="col" aria-sort={sortKey === 'count' ? sortDir : undefined}>
                   <button
                     type="button"
                     className="sort-btn"
@@ -306,59 +364,75 @@ export function FindingsTable({
               </tr>
             </thead>
             <tbody>
-              {filteredAndSorted.slice(0, 250).map((f) => (
-                <tr key={f.id}>
-                  <th scope="row" className="tabular">
-                    L{f.lineNumber}
-                    {f.endLineNumber && f.endLineNumber !== f.lineNumber
-                      ? `–${f.endLineNumber}`
-                      : ''}
-                  </th>
-                  <td>
-                    <span className={`sev-pill sev-${f.severity}`}>
-                      {f.severity}
-                    </span>
-                    {f.allowlisted && (
-                      <span className="allowlist-tag" style={{ marginInlineStart: '0.35rem' }}>
-                        Allowed
-                      </span>
-                    )}
-                  </td>
-                  <td className="mono">{f.sourceIp}</td>
-                  <td>
-                    <div style={{ fontWeight: 600 }}>{f.ruleName}</div>
-                    <div style={{ fontSize: '0.74rem', color: 'var(--ink-secondary)' }}>
-                      {f.ruleId} &middot; {CATEGORY_LABELS[f.category]}
-                    </div>
-                  </td>
-                  <td className="evidence-cell">
-                    <div>{f.evidence}</div>
-                    <div
-                      className="mono"
-                      style={{
-                        fontSize: '0.73rem',
-                        color: 'var(--ink-muted)',
-                        marginBlockStart: '0.2rem',
-                      }}
-                    >
-                      {f.rawSnippet}
-                    </div>
-                  </td>
-                  <td className="tabular">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                      <span>{f.eventCount}</span>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => setInspectedFinding(f)}
-                        aria-label={`Inspect finding at line ${f.lineNumber}`}
+              {filteredAndSorted.slice(0, 250).map((f) => {
+                const impactLabel = formatImpactLabel(f.impactTag, f.httpStatus);
+                return (
+                  <tr key={f.id}>
+                    <th scope="row" className="tabular">
+                      L{f.lineNumber}
+                      {f.endLineNumber && f.endLineNumber !== f.lineNumber
+                        ? `–${f.endLineNumber}`
+                        : ''}
+                    </th>
+                    <td>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }}>
+                        <span className={`sev-pill sev-${f.severity}`}>{f.severity}</span>
+                        {f.allowlisted && <span className="allowlist-tag">Allowed</span>}
+                      </div>
+                    </td>
+                    <td>
+                      <div className="mono">{f.sourceIp}</div>
+                      <div className="meta-badges">
+                        <span className="scope-tag">{IP_SCOPE_LABEL[f.ipScope]}</span>
+                      </div>
+                    </td>
+                    <td>
+                      <div style={{ fontWeight: 600 }}>{f.ruleName}</div>
+                      <div className="meta-badges">
+                        <span className="mitre-tag" title={f.mitreName}>
+                          {f.mitreId} &middot; {CATEGORY_DISPLAY_NAMES[f.category]}
+                        </span>
+                        {viewMode === 'soc' && (
+                          <span className="scope-tag mono">{f.ruleId} (+{f.score})</span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="evidence-cell">
+                      <div>{viewMode === 'guided' ? f.plainSummary : f.evidence}</div>
+                      {impactLabel && (
+                        <div className="meta-badges">
+                          <span className={`impact-tag impact-${f.impactTag}`}>
+                            {impactLabel}
+                          </span>
+                        </div>
+                      )}
+                      <div
+                        className="mono"
+                        style={{
+                          fontSize: '0.73rem',
+                          color: 'var(--ink-muted)',
+                          marginBlockStart: '0.25rem',
+                        }}
                       >
-                        Inspect
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                        <HighlightSnippet text={f.rawSnippet} highlight={f.matchedText} />
+                      </div>
+                    </td>
+                    <td className="tabular">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                        <span>{f.eventCount}</span>
+                        <button
+                          type="button"
+                          className="btn btn-sm no-print"
+                          onClick={() => setInspectedFinding(f)}
+                          aria-label={`Inspect finding at line ${f.lineNumber}`}
+                        >
+                          Inspect
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -370,6 +444,7 @@ export function FindingsTable({
         </p>
       )}
 
+      {/* Raw Event Inspector Dialog */}
       <dialog
         ref={inspectDialogRef}
         className="app-dialog"
@@ -390,7 +465,8 @@ export function FindingsTable({
               <div>
                 <h1 id={dialogHeadingId}>{inspectedFinding.ruleName}</h1>
                 <p className="panel-subtitle mono">
-                  {inspectedFinding.ruleId} &middot; Line {inspectedFinding.lineNumber}
+                  {inspectedFinding.ruleId} &middot; {inspectedFinding.mitreId} (
+                  {inspectedFinding.mitreName}) &middot; Line {inspectedFinding.lineNumber}
                   {inspectedFinding.endLineNumber
                     ? `–${inspectedFinding.endLineNumber}`
                     : ''}{' '}
@@ -407,29 +483,30 @@ export function FindingsTable({
             </div>
 
             <div className="dialog-body">
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
                 <span className={`sev-pill sev-${inspectedFinding.severity}`}>
                   {inspectedFinding.severity} (Score +{inspectedFinding.score})
                 </span>
                 <span className="mono" style={{ fontWeight: 600 }}>
-                  IP: {inspectedFinding.sourceIp}
+                  {inspectedFinding.sourceIp}
                 </span>
+                <span className="scope-tag">{IP_SCOPE_LABEL[inspectedFinding.ipScope]}</span>
                 {inspectedFinding.allowlisted && (
                   <span className="allowlist-tag">Allowlisted</span>
                 )}
               </div>
 
               <div>
-                <strong>Evidence</strong>
+                <strong>Plain-English Summary</strong>
                 <p style={{ margin: '0.25rem 0 0', fontSize: '0.88rem' }}>
-                  {inspectedFinding.evidence}
+                  {inspectedFinding.plainSummary}
                 </p>
               </div>
 
               <div>
-                <strong>Why This Matters</strong>
-                <p style={{ margin: '0.25rem 0 0', fontSize: '0.88rem', color: 'var(--ink-secondary)' }}>
-                  {inspectedFinding.description}
+                <strong>Technical Match Evidence</strong>
+                <p style={{ margin: '0.25rem 0 0', fontSize: '0.85rem', color: 'var(--ink-secondary)' }}>
+                  {inspectedFinding.evidence} &mdash; {inspectedFinding.description}
                 </p>
               </div>
 
@@ -441,9 +518,15 @@ export function FindingsTable({
               </div>
 
               <div>
-                <strong>Raw Log Snippet</strong>
-                <pre className="code-block" style={{ marginBlockStart: '0.35rem', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-                  {inspectedFinding.rawSnippet}
+                <strong>Raw Log Snippet (Matched Token Highlighted)</strong>
+                <pre
+                  className="code-block"
+                  style={{ marginBlockStart: '0.35rem', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
+                >
+                  <HighlightSnippet
+                    text={inspectedFinding.rawSnippet}
+                    highlight={inspectedFinding.matchedText}
+                  />
                 </pre>
               </div>
             </div>
@@ -471,6 +554,53 @@ export function FindingsTable({
             </div>
           </div>
         )}
+      </dialog>
+
+      {/* Unparsed Log Lines Troubleshooting Helper */}
+      <dialog
+        ref={unparsedDialogRef}
+        className="app-dialog"
+        aria-labelledby={unparsedHeadingId}
+        onCancel={(e) => {
+          e.preventDefault();
+          setUnparsedOpen(false);
+        }}
+        onClick={(e) => {
+          if (e.target === unparsedDialogRef.current) setUnparsedOpen(false);
+        }}
+      >
+        <div className="dialog-shell">
+          <div className="dialog-head">
+            <div>
+              <h1 id={unparsedHeadingId}>Unparsed Log Lines ({malformedLines})</h1>
+              <p className="panel-subtitle">
+                Lines that did not match Nginx/Apache, OpenSSH auth.log, UFW, or JSONL patterns.
+              </p>
+            </div>
+            <button type="button" className="btn btn-sm" onClick={() => setUnparsedOpen(false)}>
+              Close
+            </button>
+          </div>
+          <div className="dialog-body">
+            <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--ink-secondary)' }}>
+              Tip: If your logs use a custom format, open <strong>Parameters &amp; Rules</strong> to
+              switch the Parser Format or add a custom regex rule targeting the <strong>Full Log Line</strong>.
+            </p>
+            <pre className="code-block" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+              {unparsedSamples.map((s) => `L${s.lineNumber}: ${s.text}`).join('\n') ||
+                'No sample lines captured.'}
+            </pre>
+          </div>
+          <div className="dialog-foot">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setUnparsedOpen(false)}
+            >
+              Close
+            </button>
+          </div>
+        </div>
       </dialog>
     </section>
   );
