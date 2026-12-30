@@ -46,7 +46,23 @@ describe('parseLogs', () => {
     expect(res.totalLines).toBe(3);
     expect(res.parsedLines).toBe(1);
     expect(res.malformedLines).toBe(2);
+    expect(res.unparsedSamples).toHaveLength(2);
+    expect(res.unparsedSamples[0].lineNumber).toBe(1);
     expect(res.events[0].sourceIp).toBe('198.51.100.10');
+  });
+
+  it('parses Linux UFW firewall block logs with source IP and destination port', () => {
+    const ufw = [
+      'Dec 30 16:01:01 edge kernel: [UFW BLOCK] IN=eth0 OUT= SRC=45.134.26.188 DST=10.0.2.15 LEN=44 PROTO=TCP SPT=49102 DPT=22 WINDOW=1024',
+      'Dec 30 16:01:02 edge kernel: [UFW BLOCK] IN=eth0 OUT= SRC=45.134.26.188 DST=10.0.2.15 LEN=44 PROTO=TCP SPT=49103 DPT=3306 WINDOW=1024',
+    ].join('\n');
+
+    const res = parseLogs(ufw, 'auto', 1024 * 1024, 2026);
+    expect(res.detectedFormat).toBe('ufw');
+    expect(res.parsedLines).toBe(2);
+    expect(res.events[0].sourceIp).toBe('45.134.26.188');
+    expect(res.events[0].dstPort).toBe(22);
+    expect(res.events[1].dstPort).toBe(3306);
   });
 
   it('enforces maxInputBytes truncation safely', () => {

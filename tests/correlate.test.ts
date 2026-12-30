@@ -96,4 +96,17 @@ describe('sliding-window correlation & allowlist logic', () => {
     expect(report.summary.recommendedBans).toBe(0);
     expect(report.findings[0].allowlisted).toBe(true);
   });
+
+  it('detects UFW firewall port sweeps across distinct destination ports', () => {
+    const ufw = [22, 80, 443, 3306, 5432, 6379]
+      .map(
+        (port, idx) =>
+          `Dec 30 16:01:0${idx} fw kernel: [UFW BLOCK] IN=eth0 OUT= SRC=45.134.26.188 DST=10.0.2.15 PROTO=TCP SPT=50000 DPT=${port}`
+      )
+      .join('\n');
+
+    const report = analyzeLogs(ufw, { scanner404Threshold: 5 });
+    expect(report.findings.some((f) => f.ruleId === 'CORR-UFW-001')).toBe(true);
+    expect(report.findings[0].mitreId).toBe('T1046');
+  });
 });

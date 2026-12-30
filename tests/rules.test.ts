@@ -25,6 +25,22 @@ describe('evaluateEventRules & custom rules', () => {
     expect(report.findings.some((f) => f.sourceIp === '203.0.113.10')).toBe(false);
   });
 
+  it('detects SSRF cloud metadata probes and boosts impact when HTTP status is 200 or 500', () => {
+    const logs = [
+      '198.51.100.23 - - [30/Dec/2026:16:00:01 +0000] "GET /api/preview?url=http://169.254.169.254/latest/meta-data/ HTTP/1.1" 200 1420 "-" "curl/8.6"',
+      '198.51.100.24 - - [30/Dec/2026:16:00:02 +0000] "GET /api/preview?url=http://169.254.169.254/latest/meta-data/ HTTP/1.1" 403 140 "-" "curl/8.6"',
+    ].join('\n');
+
+    const report = analyzeLogs(logs);
+    const hit200 = report.findings.find((f) => f.sourceIp === '198.51.100.23');
+    const blocked403 = report.findings.find((f) => f.sourceIp === '198.51.100.24');
+
+    expect(hit200?.category).toBe('ssrf_probe');
+    expect(hit200?.impactTag).toBe('potential_hit');
+    expect(blocked403?.impactTag).toBe('blocked');
+    expect(hit200!.score).toBeGreaterThan(blocked403!.score);
+  });
+
   it('supports custom user-defined rules and blocks ReDoS nested quantifiers safely', () => {
     const check = compileCustomRules([
       {
