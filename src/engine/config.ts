@@ -1,4 +1,10 @@
-import type { AnalysisConfig, CustomRule, Severity, ThreatCategory } from './types.ts';
+import type {
+  AnalysisConfig,
+  CustomRule,
+  IpScope,
+  Severity,
+  ThreatCategory,
+} from './types.ts';
 
 export const ALL_CATEGORIES: ThreatCategory[] = [
   'ssh_bruteforce',
@@ -7,11 +13,26 @@ export const ALL_CATEGORIES: ThreatCategory[] = [
   'path_traversal',
   'xss_probe',
   'command_injection',
+  'ssrf_probe',
   'scanner_probe',
   'rate_burst',
   'privilege_escalation',
   'custom_rule',
 ];
+
+export const CATEGORY_DISPLAY_NAMES: Record<ThreatCategory, string> = {
+  ssh_bruteforce: 'SSH Brute-Force',
+  credential_stuffing: 'Credential Stuffing',
+  sqli: 'SQL Injection',
+  path_traversal: 'Path Traversal / LFI',
+  xss_probe: 'XSS Probe',
+  command_injection: 'Command Injection / RCE',
+  ssrf_probe: 'SSRF / Cloud Metadata',
+  scanner_probe: 'Scanners & Recon',
+  rate_burst: 'HTTP Rate Burst',
+  privilege_escalation: 'Privilege Escalation',
+  custom_rule: 'Custom Rule',
+};
 
 export const DEFAULT_ENABLED_RULES: Record<ThreatCategory, boolean> = {
   ssh_bruteforce: true,
@@ -20,6 +41,7 @@ export const DEFAULT_ENABLED_RULES: Record<ThreatCategory, boolean> = {
   path_traversal: true,
   xss_probe: true,
   command_injection: true,
+  ssrf_probe: true,
   scanner_probe: true,
   rate_burst: true,
   privilege_escalation: true,
@@ -44,7 +66,7 @@ export const DEFAULT_CONFIG: AnalysisConfig = {
   scannerWindowSec: 60,
   autoBanScore: 50,
   bantimeSec: 3600,
-  maxInputBytes: 10 * 1024 * 1024,
+  maxInputBytes: 50 * 1024 * 1024,
   maxFindings: 2500,
   allowlistIps: ['127.0.0.1', '::1'],
   severityWeights: { ...DEFAULT_SEVERITY_WEIGHTS },
@@ -156,7 +178,8 @@ export function normalizeConfig(partial?: Partial<AnalysisConfig>): AnalysisConf
     input.format === 'auto' ||
     input.format === 'nginx' ||
     input.format === 'ssh_auth' ||
-    input.format === 'jsonl'
+    input.format === 'jsonl' ||
+    input.format === 'ufw'
       ? input.format
       : DEFAULT_CONFIG.format;
 
@@ -207,7 +230,7 @@ export function normalizeConfig(partial?: Partial<AnalysisConfig>): AnalysisConf
     scannerWindowSec: clampInt(input.scannerWindowSec, DEFAULT_CONFIG.scannerWindowSec, 5, 86400),
     autoBanScore: clampInt(input.autoBanScore, DEFAULT_CONFIG.autoBanScore, 1, 500),
     bantimeSec: clampInt(input.bantimeSec, DEFAULT_CONFIG.bantimeSec, 60, 2592000),
-    maxInputBytes: clampInt(input.maxInputBytes, DEFAULT_CONFIG.maxInputBytes, 1024, 50 * 1024 * 1024),
+    maxInputBytes: clampInt(input.maxInputBytes, DEFAULT_CONFIG.maxInputBytes, 1024, 100 * 1024 * 1024),
     maxFindings: clampInt(input.maxFindings, DEFAULT_CONFIG.maxFindings, 50, 20000),
     allowlistIps,
     severityWeights,
@@ -226,7 +249,6 @@ export function isValidIpLiteral(value: string): boolean {
   if (/[^0-9a-fA-F.:]/.test(trimmed)) return false;
 
   if (trimmed.includes('.')) {
-    // Reject mixed IPv4-mapped IPv6 or validate plain IPv4
     const parts = trimmed.split('.');
     if (parts.length !== 4) return false;
     return parts.every((octet) => {
@@ -237,7 +259,6 @@ export function isValidIpLiteral(value: string): boolean {
     });
   }
 
-  // IPv6 check: must have 2..7 colons, at most one '::', each group 1..4 hex chars
   if (!trimmed.includes(':')) return false;
   const doubleColonParts = trimmed.split('::');
   if (doubleColonParts.length > 2) return false;
@@ -295,3 +316,39 @@ export function isIpAllowed(ip: string, allowlist: string[]): boolean {
 
   return false;
 }
+
+/**
+ * Offline, privacy-preserving IP classification (zero network requests).
+ */
+export function classifyIpScope(ip: string): IpScope {
+  const trimmed = ip.trim().toLowerCase();
+  if (!trimmed || trimmed === 'local') return 'local';
+
+  if (trimmed === '::1') return 'loopback';
+  if (trimmed.startsWith('fe80:') || trimmed.startsWith('fc') || trimmed.startsWith('fd')) {
+    return 'private_lan';
+  }
+  if (trimmed.startsWith('2001:db8:')) return 'documentation';
+
+  if (trimmed.includes('.')) {
+    if (isIpAllowed(trimmed, ['127.0.0.0/8'])) return 'loopback';
+    if (isIpAllowed(trimmed, ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'])) {
+      return 'private_lan';
+    }
+    if (isIpAllowed(trimmed, ['100.64.0.0/10'])) return 'cgnat';
+    if (isIpAllowed(trimmed, ['192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24'])) {
+      return 'documentation';
+    }
+  }
+
+  return 'public';
+}
+
+export const IP_SCOPE_LABEL: Record<IpScope, string> = {
+  public: 'Public Internet',
+  private_lan: 'Private LAN',
+  loopback: 'Loopback',
+  cgnat: 'Carrier NAT',
+  documentation: 'Test/Doc Range',
+  local: 'Local Host',
+};

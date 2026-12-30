@@ -1,4 +1,4 @@
-import { ALL_CATEGORIES, isIpAllowed, normalizeConfig } from './config.ts';
+import { ALL_CATEGORIES, classifyIpScope, isIpAllowed, normalizeConfig } from './config.ts';
 import { correlateEvents } from './correlate.ts';
 import { parseLogs } from './parser.ts';
 import { evaluateEventRules } from './rules.ts';
@@ -8,6 +8,7 @@ import type {
   Finding,
   IpSummary,
   LogEvent,
+  NarrativePoint,
   Severity,
   ThreatCategory,
   TimelineBucket,
@@ -50,13 +51,17 @@ function buildTimeline(events: LogEvent[], findings: Finding[]): TimelineBucket[
   }
 
   const spanMs = Math.max(1000, maxMs - minMs);
-  const bucketCount = timedEvents.length === 1 || spanMs <= 1000 ? 1 : Math.min(20, Math.max(6, Math.ceil(spanMs / 60_000) <= 20 ? Math.max(6, Math.ceil(spanMs / 60_000)) : 20));
+  const bucketCount =
+    timedEvents.length === 1 || spanMs <= 1000
+      ? 1
+      : Math.min(20, Math.max(6, Math.ceil(spanMs / 60_000)));
   const bucketSize = Math.max(1, Math.ceil((spanMs + 1) / bucketCount));
 
   const buckets: TimelineBucket[] = Array.from({ length: bucketCount }, (_, idx) => {
     const startMs = minMs + idx * bucketSize;
     return {
       bucketStartMs: startMs,
+      bucketEndMs: startMs + bucketSize,
       label: formatBucketLabel(startMs, spanMs),
       totalEvents: 0,
       critical: 0,
@@ -153,8 +158,6 @@ function buildIpSummaries(
       state.maxSeverity = f.severity;
     }
 
-    // Apply diminishing returns on repeats of the exact same rule so diverse
-    // multi-vector attacks rank higher while avoiding single-rule score inflation.
     const hits = (state.rawRuleCounts.get(f.ruleId) ?? 0) + 1;
     state.rawRuleCounts.set(f.ruleId, hits);
     const weightFactor = hits === 1 ? 1 : hits <= 3 ? 0.5 : 0.2;
@@ -167,6 +170,7 @@ function buildIpSummaries(
     const cappedScore = Math.min(500, st.riskScore);
     summaries.push({
       ip: st.ip,
+      ipScope: classifyIpScope(st.ip),
       totalEvents: st.totalEvents,
       threatCount: st.threatCount,
       riskScore: cappedScore,
@@ -203,6 +207,93 @@ function computeVerdict(
   return 'clean';
 }
 
+function buildIncidentNarrative(
+  activeFindings: Finding[],
+  ipSummaries: IpSummary[],
+  compromiseDetected: boolean,
+  allowlistedEvents: number
+): NarrativePoint[] {
+  if (activeFindings.length === 0) {
+    return [
+      {
+        severity: 'clean',
+        title: 'No malicious behavior detected',
+        detail:
+          allowlistedEvents > 0
+            ? `All parsed requests matched normal baseline behavior (${allowlistedEvents} events came from allowlisted trusted hosts).`
+            : 'All parsed log events fell below configured threat thresholds with no exploit payloads detected.',
+        action: 'No immediate firewall or credential action required.',
+      },
+    ];
+  }
+
+  const points: NarrativePoint[] = [];
+
+  if (compromiseDetected) {
+    const comp = activeFindings.find((f) => f.impactTag === 'auth_compromised');
+    if (comp) {
+      points.push({
+        severity: 'critical',
+        title: `Possible SSH Account Takeover from ${comp.sourceIp}`,
+        detail: comp.plainSummary,
+        action:
+          'Rotate the targeted account password/SSH keys, check active sessions (`who` / `last`), and ban the IP.',
+      });
+    }
+  }
+
+  const backendHits = activeFindings.filter(
+    (f) => f.impactTag === 'potential_hit' || f.impactTag === 'server_error'
+  );
+  if (backendHits.length > 0) {
+    const topHit = backendHits[0];
+    const ips = Array.from(new Set(backendHits.map((f) => f.sourceIp)));
+    points.push({
+      severity: 'critical',
+      title: `${backendHits.length} Web Exploit Payload${backendHits.length > 1 ? 's' : ''} Reached Application`,
+      detail: `Payloads from ${ips.slice(0, 3).join(', ')} triggered HTTP ${topHit.httpStatus ?? '200/500'} responses (e.g., ${topHit.ruleName}).`,
+      action:
+        'Prioritize inspecting application logs around these timestamps before noisy 404 scans.',
+    });
+  }
+
+  const bfFindings = activeFindings.filter(
+    (f) =>
+      (f.category === 'ssh_bruteforce' || f.category === 'credential_stuffing') &&
+      f.impactTag !== 'auth_compromised'
+  );
+  if (bfFindings.length > 0) {
+    const ips = Array.from(new Set(bfFindings.map((f) => f.sourceIp)));
+    points.push({
+      severity: 'high',
+      title: `Automated Authentication Guessing (${ips.length} source${ips.length > 1 ? 's' : ''})`,
+      detail: `Blocked password-guessing and multi-user credential stuffing bursts originating from ${ips.slice(0, 3).join(', ')}.`,
+      action: 'Apply the generated Fail2Ban or UFW rules and enforce key-only SSH login.',
+    });
+  }
+
+  const reconOrBlocked = activeFindings.filter(
+    (f) => f.category === 'scanner_probe' || f.impactTag === 'blocked'
+  );
+  const banCandidates = ipSummaries.filter((s) => s.recommendedBan);
+  if (reconOrBlocked.length > 0 || banCandidates.length > 0) {
+    points.push({
+      severity: banCandidates.length > 0 ? 'medium' : 'low',
+      title:
+        banCandidates.length > 0
+          ? `${banCandidates.length} IP${banCandidates.length > 1 ? 's' : ''} Recommended for Edge Blocking`
+          : 'Automated Vulnerability & Directory Scanning Observed',
+      detail: `${reconOrBlocked.length} automated probes and blocked payloads were logged across ${ipSummaries.filter((i) => !i.allowlisted && i.threatCount > 0).length} external sources.`,
+      action:
+        banCandidates.length > 0
+          ? 'Copy or download the ready-to-run UFW, Fail2Ban, or Nginx blocklist below.'
+          : 'Keep monitoring or lower Auto-Ban Score in Parameters if you want stricter blocking.',
+    });
+  }
+
+  return points.slice(0, 4);
+}
+
 /**
  * Pure end-to-end log threat analyzer. Deterministic, side-effect-free,
  * and shared identically across browser UI, Web Worker, CLI, and automated tests.
@@ -224,7 +315,7 @@ export function analyzeLogs(
   }
   if (parsed.malformedLines > 0 && parsed.parsedLines === 0) {
     warnings.push(
-      'No log lines matched Nginx/Apache, SSH auth.log, or JSONL formats. Try changing Parser Format in Parameters.'
+      'No log lines matched Nginx/Apache, SSH auth.log, UFW, or JSONL formats. Inspect unparsed lines or adjust Parser Format.'
     );
   }
 
@@ -252,6 +343,7 @@ export function analyzeLogs(
     path_traversal: 0,
     xss_probe: 0,
     command_injection: 0,
+    ssrf_probe: 0,
     scanner_probe: 0,
     rate_burst: 0,
     privilege_escalation: 0,
@@ -287,6 +379,12 @@ export function analyzeLogs(
     : allFindings;
 
   const verdict = computeVerdict(activeFindings, flaggedIps, corrResult.compromiseDetected);
+  const narrative = buildIncidentNarrative(
+    activeFindings,
+    ipSummaries,
+    corrResult.compromiseDetected,
+    allowlistedEvents
+  );
   const durationMs = Math.max(0.1, Number((performance.now() - start).toFixed(2)));
 
   return {
@@ -308,9 +406,11 @@ export function analyzeLogs(
       truncatedFindings,
       verdict,
     },
+    narrative,
     findings,
     ipSummaries,
     timeline,
+    unparsedSamples: parsed.unparsedSamples,
     categoryCounts,
     configUsed: config,
     warnings,

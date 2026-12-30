@@ -1,5 +1,11 @@
 import { isValidIpLiteral } from './config.ts';
-import type { LogEvent, LogFormat, ParsedLogFormat, SshOutcome } from './types.ts';
+import type {
+  LogEvent,
+  LogFormat,
+  ParsedLogFormat,
+  SshOutcome,
+  UnparsedLineSample,
+} from './types.ts';
 
 const MONTHS: Record<string, number> = {
   Jan: 0,
@@ -16,20 +22,21 @@ const MONTHS: Record<string, number> = {
   Dec: 11,
 };
 
-// Nginx/Apache Combined or Common log line regex (linear-time anchored groups)
 const NGINX_LINE_RE =
   /^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"([A-Z]+)\s+(\S+)(?:\s+HTTP\/[0-9.]+)?"\s+(\d{3})\s+(\d+|-)(?:\s+"([^"]*)"\s+"([^"]*)")?/;
 
-// Syslog traditional timestamp: "Dec 30 10:14:02 host proc[pid]: message"
 const SYSLOG_CLASSIC_RE =
   /^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+\S+\s+([^\s:[]+)(?:\[\d+\])?:\s+(.*)$/;
 
-// Syslog ISO-8601 timestamp: "2026-12-30T10:14:02.123Z host proc[pid]: message"
 const SYSLOG_ISO_RE =
   /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+\S+\s+([^\s:[]+)(?:\[\d+\])?:\s+(.*)$/;
 
 const NGINX_DATE_RE =
   /^(\d{2})\/([A-Z][a-z]{2})\/(\d{4}):(\d{2}):(\d{2}):(\d{2})\s+([+-]\d{4}|UTC|GMT)$/;
+
+const UFW_SRC_RE = /\bSRC=([0-9a-fA-F.:]+)\b/;
+const UFW_DPT_RE = /\bDPT=(\d+)\b/;
+const UFW_PROTO_RE = /\bPROTO=([A-Za-z0-9]+)\b/;
 
 const IP_EXTRACT_RE = /\bfrom\s+([0-9a-fA-F.:]+)\b/;
 const RHOST_EXTRACT_RE = /\brhost=([0-9a-fA-F.:]+)\b/;
@@ -51,7 +58,6 @@ export function safeMultiDecode(input: string, maxPasses = 3): string {
       if (next === current) break;
       current = next;
     } catch {
-      // Fallback: decode valid %XX pairs selectively while keeping malformed sequences intact
       const partial = current.replace(/%([0-9A-Fa-f]{2})/g, (match, hex) => {
         const code = Number.parseInt(hex, 16);
         return code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : match;
@@ -144,37 +150,83 @@ function parseNginxLine(line: string, lineNumber: number): LogEvent | null {
   };
 }
 
-function parseSshLine(
+function extractSyslogHeader(
   line: string,
-  lineNumber: number,
   referenceYear: number
-): LogEvent | null {
-  let tsMs: number | null = null;
-  let proc = '';
-  let message = '';
-
+): { tsMs: number | null; proc: string; message: string } | null {
   const isoMatch = SYSLOG_ISO_RE.exec(line);
   if (isoMatch) {
     const parsed = Date.parse(isoMatch[1]);
-    tsMs = Number.isNaN(parsed) ? null : parsed;
-    proc = isoMatch[2];
-    message = isoMatch[3];
-  } else {
-    const classicMatch = SYSLOG_CLASSIC_RE.exec(line);
-    if (!classicMatch) return null;
-    tsMs = parseSyslogClassicTimestamp(
+    return {
+      tsMs: Number.isNaN(parsed) ? null : parsed,
+      proc: isoMatch[2],
+      message: isoMatch[3],
+    };
+  }
+  const classicMatch = SYSLOG_CLASSIC_RE.exec(line);
+  if (!classicMatch) return null;
+  return {
+    tsMs: parseSyslogClassicTimestamp(
       classicMatch[1],
       classicMatch[2],
       classicMatch[3],
       classicMatch[4],
       classicMatch[5],
       referenceYear
-    );
-    proc = classicMatch[6];
-    message = classicMatch[7];
+    ),
+    proc: classicMatch[6],
+    message: classicMatch[7],
+  };
+}
+
+function parseUfwLine(
+  line: string,
+  lineNumber: number,
+  referenceYear: number
+): LogEvent | null {
+  if (!line.includes('[UFW ')) return null;
+
+  let tsMs: number | null = null;
+  let message = line;
+
+  const header = extractSyslogHeader(line, referenceYear);
+  if (header) {
+    tsMs = header.tsMs;
+    message = header.message;
   }
 
-  // Extract IP from `from <ip>` or `rhost=<ip>`
+  const srcMatch = UFW_SRC_RE.exec(message);
+  if (!srcMatch || !isValidIpLiteral(srcMatch[1])) return null;
+
+  const dptMatch = UFW_DPT_RE.exec(message);
+  const protoMatch = UFW_PROTO_RE.exec(message);
+  const dstPort = dptMatch ? Number(dptMatch[1]) : undefined;
+  const proto = protoMatch?.[1];
+
+  return {
+    lineNumber,
+    timestampMs: tsMs,
+    timestampIso: formatTimestampIso(tsMs),
+    sourceIp: srcMatch[1],
+    format: 'ufw',
+    dstPort,
+    proto,
+    message,
+    rawLine: line,
+  };
+}
+
+function parseSshLine(
+  line: string,
+  lineNumber: number,
+  referenceYear: number
+): LogEvent | null {
+  if (line.includes('[UFW ')) return null;
+
+  const header = extractSyslogHeader(line, referenceYear);
+  if (!header) return null;
+
+  const { tsMs, proc, message } = header;
   const ipMatch = IP_EXTRACT_RE.exec(message) ?? RHOST_EXTRACT_RE.exec(message);
   const candidateIp = ipMatch?.[1] ?? '';
   const sourceIp = isValidIpLiteral(candidateIp) ? candidateIp : 'local';
@@ -202,7 +254,6 @@ function parseSshLine(
     sshOutcome = 'disconnect';
   }
 
-  // Ignore completely unrelated daemon lines unless they carry an IP or auth context
   if (!sshOutcome && sourceIp === 'local' && !/sshd|sudo|pam_unix|su/i.test(proc)) {
     return null;
   }
@@ -321,18 +372,18 @@ export interface ParseResult {
   totalLines: number;
   parsedLines: number;
   malformedLines: number;
+  unparsedSamples: UnparsedLineSample[];
   detectedFormat: ParsedLogFormat | 'mixed' | 'unknown';
   truncatedBytes: boolean;
 }
 
 /**
- * Parses raw server/auth log text into normalized `LogEvent` records.
- * Keeps malformed lines counted without throwing.
+ * Parses raw server/auth/firewall log text into normalized `LogEvent` records.
  */
 export function parseLogs(
   rawText: string,
   format: LogFormat = 'auto',
-  maxInputBytes = 10 * 1024 * 1024,
+  maxInputBytes = 50 * 1024 * 1024,
   referenceYear = new Date().getUTCFullYear()
 ): ParseResult {
   let text = rawText;
@@ -344,10 +395,12 @@ export function parseLogs(
 
   const lines = text.split(/\r?\n/);
   const events: LogEvent[] = [];
+  const unparsedSamples: UnparsedLineSample[] = [];
   const formatCounts: Record<ParsedLogFormat, number> = {
     nginx: 0,
     ssh_auth: 0,
     jsonl: 0,
+    ufw: 0,
   };
 
   let totalLines = 0;
@@ -367,11 +420,13 @@ export function parseLogs(
       parsed = parseSshLine(rawLine, lineNumber, referenceYear);
     } else if (format === 'jsonl') {
       parsed = parseJsonLine(rawLine, lineNumber);
+    } else if (format === 'ufw') {
+      parsed = parseUfwLine(rawLine, lineNumber, referenceYear);
     } else {
-      // Auto-detect per line so mixed/multi-source exports also parse cleanly
       parsed =
         (rawLine.startsWith('{') ? parseJsonLine(rawLine, lineNumber) : null) ??
         parseNginxLine(rawLine, lineNumber) ??
+        parseUfwLine(rawLine, lineNumber, referenceYear) ??
         parseSshLine(rawLine, lineNumber, referenceYear);
     }
 
@@ -380,6 +435,12 @@ export function parseLogs(
       formatCounts[parsed.format]++;
     } else {
       malformedLines++;
+      if (unparsedSamples.length < 15) {
+        unparsedSamples.push({
+          lineNumber,
+          text: rawLine.length <= 200 ? rawLine : `${rawLine.slice(0, 200)}…`,
+        });
+      }
     }
   }
 
@@ -398,6 +459,7 @@ export function parseLogs(
     totalLines,
     parsedLines: events.length,
     malformedLines,
+    unparsedSamples,
     detectedFormat,
     truncatedBytes,
   };
