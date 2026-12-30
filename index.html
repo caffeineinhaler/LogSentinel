@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>try{const s=localStorage.getItem("logsentinel-color-scheme");if(s==="light"||s==="dark"){document.querySelector('meta[name="color-scheme"]').setAttribute("content",s);document.documentElement.dataset.scheme=s}}catch{}</script>
+    <meta
+      name="description"
+      content="LogSentinel — Fast, private, configurable client-side Mini-SIEM for SSH authentication and web server log threat analysis."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>LogSentinel | Client-Side Mini-SIEM &amp; Threat Analyzer</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
