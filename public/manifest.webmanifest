@@ -1,0 +1,17 @@
+{
+  "name": "LogSentinel — Security Log Studio",
+  "short_name": "LogSentinel",
+  "description": "Fast, private, zero-backend client-side Mini-SIEM & threat correlator for web, SSH, firewall, and cloud logs.",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#f5f5f7",
+  "theme_color": "#0066cc",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

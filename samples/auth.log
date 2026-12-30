@@ -1,0 +1,8 @@
+Dec 30 10:03:01 prod-bastion sshd[4210]: Failed password for invalid user admin from 45.155.205.91 port 51402 ssh2
+Dec 30 10:03:04 prod-bastion sshd[4210]: Failed password for root from 45.155.205.91 port 51410 ssh2
+Dec 30 10:03:07 prod-bastion sshd[4210]: Invalid user postgres from 45.155.205.91 port 51419 ssh2
+Dec 30 10:03:11 prod-bastion sshd[4210]: Failed password for invalid user ubuntu from 45.155.205.91 port 51428 ssh2
+Dec 30 10:03:15 prod-bastion sshd[4210]: Failed password for deploy from 45.155.205.91 port 51439 ssh2
+Dec 30 10:03:19 prod-bastion sshd[4210]: Failed password for deploy from 45.155.205.91 port 51444 ssh2
+Dec 30 10:03:24 prod-bastion sshd[4210]: Accepted password for deploy from 45.155.205.91 port 51452 ssh2
+Dec 30 10:03:35 prod-bastion sudo[4288]: pam_unix(sudo:auth): authentication failure; logname=deploy uid=1001 tty=pts/0 rhost=45.155.205.91 user=root
