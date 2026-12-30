@@ -1,32 +1,28 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
-  type ChangeEvent,
-  type DragEvent,
 } from 'react';
-import { generateStressLog, SAMPLE_DATASETS } from '../data/samples.ts';
+import { SAMPLE_DATASETS, generateStressLog } from '../data/samples.ts';
 import { analyzeLogs } from '../engine/analyzer.ts';
 import { DEFAULT_CONFIG, normalizeConfig } from '../engine/config.ts';
 import { generateMarkdownReport } from '../engine/reportExport.ts';
-import type { AnalysisConfig, AnalysisReport, TimelineBucket } from '../engine/types.ts';
+import type { AnalysisConfig, AnalysisReport, Severity, TimelineBucket } from '../engine/types.ts';
 import { LogAnalyzerClient, readFileWithProgress } from '../worker/client.ts';
 import { FindingsTable } from './components/FindingsTable.tsx';
 import { HeaderBar, type ViewMode } from './components/HeaderBar.tsx';
-import { HowItWorksDialog } from './components/HowItWorksDialog.tsx';
-import { UploadIcon } from './components/Icons.tsx';
 import { IncidentNarrative, type AnalysisSnapshot } from './components/IncidentNarrative.tsx';
 import { IpLeaderboard } from './components/IpLeaderboard.tsx';
 import { MitigationPanel } from './components/MitigationPanel.tsx';
 import { ParametersDialog } from './components/ParametersDialog.tsx';
+import { SourceIngestionCard } from './components/SourceIngestionCard.tsx';
 import { SummaryMetrics } from './components/SummaryMetrics.tsx';
 import { TimelineChart } from './components/TimelineChart.tsx';
+import { TourOverlay } from './components/TourOverlay.tsx';
 
 const CONFIG_STORAGE_KEY = 'logsentinel-config-v1';
-const HIDE_GUIDE_KEY = 'logsentinel-hide-guide-v1';
 
 function loadInitialConfig(): AnalysisConfig {
   try {
@@ -51,14 +47,6 @@ function loadInitialConfig(): AnalysisConfig {
   return DEFAULT_CONFIG;
 }
 
-function readHideGuide(): boolean {
-  try {
-    return localStorage.getItem(HIDE_GUIDE_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
 function countCustomModifications(cfg: AnalysisConfig): number {
   let count = 0;
   if (cfg.format !== DEFAULT_CONFIG.format) count++;
@@ -81,13 +69,8 @@ function countCustomModifications(cfg: AnalysisConfig): number {
 }
 
 export function App() {
-  const fileInputId = useId();
-  const rawInputId = useId();
-  const streamProgressId = useId();
-
   const [config, setConfig] = useState<AnalysisConfig>(() => loadInitialConfig());
   const [viewMode, setViewMode] = useState<ViewMode>('guided');
-  const [guideHidden, setGuideHidden] = useState<boolean>(() => readHideGuide());
   const [activeSampleId, setActiveSampleId] = useState<string>(SAMPLE_DATASETS[0].id);
   const [sourceLabel, setSourceLabel] = useState<string>(SAMPLE_DATASETS[0].label);
   const [rawLogs, setRawLogs] = useState<string>(SAMPLE_DATASETS[0].logs);
@@ -96,17 +79,16 @@ export function App() {
   );
   const [analyzing, setAnalyzing] = useState(false);
   const [streamProgress, setStreamProgress] = useState<number | null>(null);
-  const [showRawEditor, setShowRawEditor] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [paramsOpen, setParamsOpen] = useState(false);
-  const [howOpen, setHowOpen] = useState(false);
+  const [tourStep, setTourStep] = useState<number | null>(null);
   const [ipFilter, setIpFilter] = useState('');
+  const [severityFilter, setSeverityFilter] = useState<'all' | Severity>('all');
   const [selectedBucket, setSelectedBucket] = useState<TimelineBucket | null>(null);
   const [snapshot, setSnapshot] = useState<AnalysisSnapshot | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
 
   const clientRef = useRef<LogAnalyzerClient | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const readAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -161,6 +143,7 @@ export function App() {
     setActiveSampleId(found.id);
     setSourceLabel(found.label);
     setIpFilter('');
+    setSeverityFilter('all');
     setSelectedBucket(null);
     setRawLogs(found.logs);
     setStatusMessage(`Loaded ${found.label} dataset.`);
@@ -173,6 +156,7 @@ export function App() {
     setActiveSampleId('benchmark');
     setSourceLabel('5,000-Line Stress Benchmark');
     setIpFilter('');
+    setSeverityFilter('all');
     setSelectedBucket(null);
     setRawLogs(generated);
     setStatusMessage('Running 5,000-line stress benchmark in Web Worker.');
@@ -196,6 +180,7 @@ export function App() {
         setActiveSampleId('custom-file');
         setSourceLabel(file.name);
         setIpFilter('');
+        setSeverityFilter('all');
         setSelectedBucket(null);
         setRawLogs(text);
         setStatusMessage(
@@ -215,19 +200,6 @@ export function App() {
     },
     [config.maxInputBytes]
   );
-
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) void ingestFile(file);
-    e.target.value = '';
-  };
-
-  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) void ingestFile(file);
-  };
 
   const handleToggleAllowlist = (ip: string) => {
     setConfig((prev) => {
@@ -267,10 +239,6 @@ export function App() {
     setStatusMessage('Downloaded Executive Markdown incident brief.');
   };
 
-  const handlePrintPdf = () => {
-    window.print();
-  };
-
   const handleCopyShareLink = async (cfg: AnalysisConfig) => {
     try {
       const json = JSON.stringify(cfg);
@@ -281,15 +249,6 @@ export function App() {
       setStatusMessage('Copied shareable parameter link to clipboard.');
     } catch {
       setStatusMessage('Unable to copy link; export JSON config instead.');
-    }
-  };
-
-  const handleDismissGuide = () => {
-    setGuideHidden(true);
-    try {
-      localStorage.setItem(HIDE_GUIDE_KEY, '1');
-    } catch {
-      // Ignore
     }
   };
 
@@ -308,185 +267,51 @@ export function App() {
         onViewModeChange={setViewMode}
         customParamCount={customParamCount}
         onOpenParams={() => setParamsOpen(true)}
-        onOpenHowItWorks={() => setHowOpen(true)}
+        onStartTour={() => setTourStep(0)}
         onDownloadMarkdown={handleDownloadMarkdown}
         onDownloadReport={handleDownloadReport}
-        onPrintPdf={handlePrintPdf}
+        onPrintPdf={() => window.print()}
       />
 
       <main id="main-content" className="app-main" tabIndex={-1}>
-        {/* Compact Dismissible Quick-Start Guide */}
-        {!guideHidden && (
-          <section className="quick-guide-banner no-print" aria-label="Quick start guide">
-            <div className="quick-guide-steps">
-              <span>
-                <span className="guide-step-num">1</span>
-                Pick an attack sample or drop your own <code>.log</code> file
-              </span>
-              <span>
-                <span className="guide-step-num">2</span>
-                Read the <strong>Plain-English Brief</strong> &amp; highlighted log evidence
-              </span>
-              <span>
-                <span className="guide-step-num">3</span>
-                Tune thresholds in <strong>Parameters</strong> or copy UFW / Fail2Ban block rules
-              </span>
-            </div>
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={handleDismissGuide}
-            >
-              Dismiss
-            </button>
-          </section>
-        )}
+        <SourceIngestionCard
+          activeSampleId={activeSampleId}
+          sourceLabel={sourceLabel}
+          rawLogs={rawLogs}
+          config={config}
+          isDragging={isDragging}
+          streamProgress={streamProgress}
+          warnings={report.warnings}
+          onSelectSample={handleSelectSample}
+          onRunBenchmark={handleRunStressBenchmark}
+          onRawChange={(text) => {
+            setActiveSampleId('custom-paste');
+            setSourceLabel('Custom Pasted Log');
+            setSelectedBucket(null);
+            setRawLogs(text);
+          }}
+          onFileSelected={(file) => void ingestFile(file)}
+          onDragState={setIsDragging}
+          onOpenParams={() => setParamsOpen(true)}
+          onStatusAnnounce={setStatusMessage}
+        />
 
-        {/* Log Ingestion & Sample Selector */}
-        <section className="panel source-panel" aria-label="Log input and sample datasets">
-          <div className="panel-header" style={{ marginBlockEnd: 0 }}>
-            <div>
-              <h2>Log Stream Source</h2>
-              <p className="panel-subtitle">
-                100% client-side analysis &mdash; logs never leave your browser. Active:{' '}
-                <strong>{sourceLabel}</strong>
-              </p>
-            </div>
+        <SummaryMetrics
+          summary={report.summary}
+          analyzing={analyzing}
+          activeSeverity={severityFilter}
+          onSelectSeverity={(sev) => {
+            setSeverityFilter(sev);
+            setStatusMessage(
+              sev === 'all' ? 'Showing all threat severities.' : `Filtered findings to ${sev} severity.`
+            );
+          }}
+        />
 
-            <div className="header-actions">
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={handleRunStressBenchmark}
-              >
-                Benchmark (5,000 lines)
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                aria-expanded={showRawEditor}
-                onClick={() => setShowRawEditor((v) => !v)}
-              >
-                {showRawEditor ? 'Hide Raw Editor' : 'Paste / Edit Logs'}
-              </button>
-            </div>
-          </div>
-
-          <div className="sample-strip" role="group" aria-label="Sample attack datasets">
-            {SAMPLE_DATASETS.map((sample) => (
-              <button
-                key={sample.id}
-                type="button"
-                className="sample-chip"
-                aria-pressed={activeSampleId === sample.id}
-                onClick={() => handleSelectSample(sample.id)}
-                title={sample.description}
-              >
-                <span>{sample.label}</span>
-                <span className="chip-tag">{sample.badge}</span>
-              </button>
-            ))}
-          </div>
-
-          <div
-            className={`dropzone${isDragging ? ' is-dragging' : ''}`}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setIsDragging(true);
-            }}
-            onDragLeave={() => setIsDragging(false)}
-            onDrop={handleDrop}
-          >
-            <div className="dropzone-info">
-              <UploadIcon />
-              <div style={{ minInlineSize: 0 }}>
-                <div style={{ fontSize: '0.85rem', fontWeight: 600 }}>
-                  Drop Nginx, Apache, SSH <span className="mono">auth.log</span>, UFW, or JSONL files (up to 50 MB streamed)
-                </div>
-                <div className="panel-subtitle mono" style={{ fontSize: '0.75rem' }}>
-                  Policy: SSH &ge;{config.bruteForceThreshold} in {config.bruteForceWindowSec}s
-                  &middot; Burst &ge;{config.burstThreshold}/{config.burstWindowSec}s &middot;
-                  Auto-Ban &ge;{config.autoBanScore}
-                </div>
-              </div>
-            </div>
-
-            <div className="dropzone-actions">
-              <input
-                ref={fileInputRef}
-                id={fileInputId}
-                type="file"
-                accept=".log,.txt,.jsonl,.json,text/plain"
-                className="visually-hidden"
-                onChange={handleFileChange}
-              />
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                Upload Log File
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setParamsOpen(true)}
-              >
-                Tune Parameters
-              </button>
-            </div>
-          </div>
-
-          {streamProgress !== null && (
-            <div className="stream-progress-wrap">
-              <label htmlFor={streamProgressId} className="panel-subtitle tabular">
-                Streaming log file ({streamProgress}%)…
-              </label>
-              <progress
-                id={streamProgressId}
-                className="stream-progress"
-                max={100}
-                value={streamProgress}
-              />
-            </div>
-          )}
-
-          {showRawEditor && (
-            <div className="field-group">
-              <label htmlFor={rawInputId}>
-                Paste or edit raw log lines (re-analyzes automatically in Web Worker)
-              </label>
-              <textarea
-                id={rawInputId}
-                className="raw-editor-area"
-                value={rawLogs}
-                onChange={(e) => {
-                  setActiveSampleId('custom-paste');
-                  setSourceLabel('Custom Pasted Log');
-                  setSelectedBucket(null);
-                  setRawLogs(e.target.value);
-                }}
-                spellCheck={false}
-              />
-            </div>
-          )}
-
-          {report.warnings.length > 0 && (
-            <div role="alert" className="warning-banner">
-              {report.warnings.map((w, i) => (
-                <div key={i}>{w}</div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Summary KPI Cards */}
-        <SummaryMetrics summary={report.summary} analyzing={analyzing} />
-
-        {/* Plain-English Incident Narrative + Snapshot Comparison */}
         <IncidentNarrative
           narrative={report.narrative}
           currentSummary={report.summary}
+          sourceKey={`${activeSampleId}-${sourceLabel}`}
           snapshot={snapshot}
           onSaveSnapshot={() => {
             setSnapshot({
@@ -502,7 +327,6 @@ export function App() {
           }}
         />
 
-        {/* Interactive Timeline + IP Risk Leaderboard */}
         <div className="analytics-grid">
           <TimelineChart
             timeline={report.timeline}
@@ -525,7 +349,6 @@ export function App() {
           />
         </div>
 
-        {/* Sortable & Filterable Threat Findings Table */}
         <FindingsTable
           findings={report.findings}
           truncatedFindings={report.summary.truncatedFindings}
@@ -536,11 +359,12 @@ export function App() {
           unparsedSamples={report.unparsedSamples}
           ipFilter={ipFilter}
           onIpFilterChange={setIpFilter}
+          severityFilter={severityFilter}
+          onSeverityFilterChange={setSeverityFilter}
           onToggleAllowlist={handleToggleAllowlist}
           onStatusAnnounce={setStatusMessage}
         />
 
-        {/* Mitigation Rules Generator */}
         <MitigationPanel
           ipSummaries={report.ipSummaries}
           bantimeSec={config.bantimeSec}
@@ -571,7 +395,7 @@ export function App() {
         onCopyShareLink={(cfg) => void handleCopyShareLink(cfg)}
       />
 
-      <HowItWorksDialog open={howOpen} onClose={() => setHowOpen(false)} />
+      <TourOverlay stepIndex={tourStep} onStepChange={setTourStep} />
     </>
   );
 }

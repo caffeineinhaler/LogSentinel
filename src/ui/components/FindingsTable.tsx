@@ -15,6 +15,7 @@ import type {
 import type { ViewMode } from './HeaderBar.tsx';
 import { HighlightSnippet } from './HighlightSnippet.tsx';
 import { SortArrowIcon } from './Icons.tsx';
+import { Toggletip } from './Toggletip.tsx';
 
 interface FindingsTableProps {
   findings: Finding[];
@@ -26,6 +27,8 @@ interface FindingsTableProps {
   unparsedSamples: UnparsedLineSample[];
   ipFilter: string;
   onIpFilterChange: (ip: string) => void;
+  severityFilter: 'all' | Severity;
+  onSeverityFilterChange: (sev: 'all' | Severity) => void;
   onToggleAllowlist: (ip: string) => void;
   onStatusAnnounce: (msg: string) => void;
 }
@@ -69,6 +72,8 @@ export function FindingsTable({
   unparsedSamples,
   ipFilter,
   onIpFilterChange,
+  severityFilter,
+  onSeverityFilterChange,
   onToggleAllowlist,
   onStatusAnnounce,
 }: FindingsTableProps) {
@@ -81,7 +86,6 @@ export function FindingsTable({
   const unparsedHeadingId = useId();
 
   const [search, setSearch] = useState('');
-  const [severityFilter, setSeverityFilter] = useState<'all' | Severity>('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ThreatCategory>('all');
   const [showAllowlisted, setShowAllowlisted] = useState(false);
 
@@ -188,10 +192,15 @@ export function FindingsTable({
     categoryFilter !== 'all';
 
   return (
-    <section className="panel isolated-section" aria-labelledby={headingId}>
+    <section id="findings-section" className="panel isolated-section" aria-labelledby={headingId}>
       <div className="panel-header">
         <div>
-          <h2 id={headingId}>Threat Findings Explorer</h2>
+          <div className="kpi-label-row" style={{ gap: '0.4rem' }}>
+            <h2 id={headingId}>Threat Findings Explorer</h2>
+            <Toggletip label="About MITRE ATT&CK and IP badges">
+              MITRE tags (like T1110 or T1190) classify the attacker technique. IP Scope distinguishes Public Internet traffic from Private LAN or Loopback traffic.
+            </Toggletip>
+          </div>
           <p className="panel-subtitle tabular">
             Showing {filteredAndSorted.length.toLocaleString()} of{' '}
             {findings.length.toLocaleString()} findings
@@ -219,7 +228,7 @@ export function FindingsTable({
                 onIpFilterChange('');
                 onClearBucket();
                 setSearch('');
-                setSeverityFilter('all');
+                onSeverityFilterChange('all');
                 setCategoryFilter('all');
               }}
             >
@@ -249,7 +258,7 @@ export function FindingsTable({
           id={sevSelectId}
           className="filter-select"
           value={severityFilter}
-          onChange={(e) => setSeverityFilter(e.target.value as 'all' | Severity)}
+          onChange={(e) => onSeverityFilterChange(e.target.value as 'all' | Severity)}
         >
           <option value="all">All Severities</option>
           <option value="critical">Critical</option>

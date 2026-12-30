@@ -2,6 +2,7 @@ import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { generateMitigations } from '../../engine/mitigate.ts';
 import type { IpSummary, MitigationFormat } from '../../engine/types.ts';
 import { CopyIcon, DownloadIcon } from './Icons.tsx';
+import { Toggletip } from './Toggletip.tsx';
 
 interface MitigationPanelProps {
   ipSummaries: IpSummary[];
@@ -9,12 +10,48 @@ interface MitigationPanelProps {
   onStatusAnnounce: (msg: string) => void;
 }
 
-const FORMAT_TABS: Array<{ id: MitigationFormat; label: string; ext: string }> = [
-  { id: 'ufw', label: 'UFW Firewall', ext: 'sh' },
-  { id: 'fail2ban', label: 'Fail2Ban', ext: 'local' },
-  { id: 'nginx', label: 'Nginx Deny', ext: 'conf' },
-  { id: 'iptables', label: 'iptables', ext: 'sh' },
-  { id: 'json', label: 'Blocklist JSON', ext: 'json' },
+const FORMAT_TABS: Array<{
+  id: MitigationFormat;
+  label: string;
+  ext: string;
+  explain: string;
+  undoHint: string;
+}> = [
+  {
+    id: 'ufw',
+    label: 'UFW Firewall',
+    ext: 'sh',
+    explain: 'UFW (Uncomplicated Firewall) blocks offending IPs at your Linux server firewall before they reach SSH or Nginx.',
+    undoHint: 'Undo any accidental block: sudo ufw delete deny from <IP> to any',
+  },
+  {
+    id: 'fail2ban',
+    label: 'Fail2Ban',
+    ext: 'local',
+    explain: 'Fail2Ban automatically bans IPs temporarily for the configured duration and unbans them when the timer expires.',
+    undoHint: 'Undo a temporary ban early: sudo fail2ban-client set sshd unbanip <IP>',
+  },
+  {
+    id: 'nginx',
+    label: 'Nginx Deny',
+    ext: 'conf',
+    explain: 'Drop-in Nginx config file that immediately returns 403 Forbidden for flagged attacker IPs at the web proxy.',
+    undoHint: 'Undo: remove the "deny <IP>;" line and run "sudo nginx -s reload"',
+  },
+  {
+    id: 'iptables',
+    label: 'iptables',
+    ext: 'sh',
+    explain: 'Direct Linux kernel netfilter rules dropping all incoming packets from flagged IPs immediately.',
+    undoHint: 'Undo: sudo iptables -D INPUT -s <IP> -j DROP',
+  },
+  {
+    id: 'json',
+    label: 'Blocklist JSON',
+    ext: 'json',
+    explain: 'Structured JSON export ready for Cloudflare WAF rules, SIEM webhooks, or automation scripts.',
+    undoHint: 'Review IPs in the JSON blocklist before importing into edge WAF rules.',
+  },
 ];
 
 export function MitigationPanel({
@@ -74,16 +111,25 @@ export function MitigationPanel({
   };
 
   return (
-    <section className="panel isolated-section" aria-labelledby={headingId}>
+    <section
+      className="panel isolated-section"
+      data-tour="mitigation"
+      aria-labelledby={headingId}
+    >
       <div className="panel-header">
         <div>
-          <h2 id={headingId}>Actionable Mitigation Generator</h2>
+          <div className="kpi-label-row" style={{ gap: '0.4rem' }}>
+            <h2 id={headingId}>4. Actionable Mitigation Generator</h2>
+            <Toggletip label="About generated firewall rules">
+              Every IP is validated against strict IPv4/IPv6 syntax before rules are generated, and allowlisted IPs are automatically excluded so trusted hosts are never blocked.
+            </Toggletip>
+          </div>
           <p className="panel-subtitle">
             Strict IP-validated defensive rules excluding allowlisted hosts. Ready to copy or export.
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
+        <div className="no-print" style={{ display: 'flex', gap: '0.5rem' }}>
           <button type="button" className="btn btn-sm" onClick={handleCopy}>
             <CopyIcon />
             <span>{copied ? 'Copied!' : 'Copy Rules'}</span>
@@ -117,6 +163,16 @@ export function MitigationPanel({
             </button>
           );
         })}
+      </div>
+
+      <div className="safety-callout">
+        <div>
+          <strong>Before You Run:</strong> {activeTabMeta.explain} Make sure your own SSH/admin IP is
+          in the Allowlist so you don&apos;t lock yourself out.
+        </div>
+        <div className="mono" style={{ fontSize: '0.75rem', color: 'var(--ink-secondary)' }}>
+          {activeTabMeta.undoHint}
+        </div>
       </div>
 
       <div

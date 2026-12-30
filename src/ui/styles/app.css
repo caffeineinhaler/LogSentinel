@@ -1370,3 +1370,280 @@ input[type="range"].param-slider:focus-visible {
     overflow: visible !important;
   }
 }
+
+/* Export Dropdown Button-Group */
+.dropdown-wrap {
+  position: relative;
+}
+
+.dropdown-panel {
+  position: absolute;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-end: 0;
+  z-index: 60;
+  inline-size: 265px;
+  padding: 0.35rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-lg);
+  display: grid;
+  gap: 0.25rem;
+}
+
+.dropdown-item {
+  display: grid;
+  gap: 0.12rem;
+  text-align: start;
+  padding: 0.55rem 0.7rem;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.dropdown-item span {
+  font-size: 0.73rem;
+  color: var(--ink-secondary);
+}
+
+.dropdown-item:hover {
+  background: var(--bg-subtle);
+}
+
+/* Source Tabs & Helpers */
+.source-tab-body {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.privacy-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.5rem;
+  border-radius: var(--radius-pill);
+  background: var(--status-clean-bg);
+  color: var(--status-clean);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.helper-details {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  padding: 0.55rem 0.8rem;
+  font-size: 0.82rem;
+}
+
+.helper-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.helper-commands {
+  margin-block-start: 0.65rem;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.helper-cmd-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+}
+
+/* Inline Toggletip ("?" button) */
+.toggletip-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.toggletip-btn {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0;
+}
+
+@media (pointer: coarse) {
+  .toggletip-btn {
+    inline-size: 32px;
+    block-size: 32px;
+  }
+}
+
+.toggletip-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.toggletip-bubble {
+  position: absolute;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-start: 0;
+  z-index: 55;
+  inline-size: 270px;
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-md);
+  font-size: 0.78rem;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+  line-height: 1.45;
+}
+
+.toggletip-bubble.toggletip-end {
+  inset-inline-start: auto;
+  inset-inline-end: 0;
+}
+
+@media (max-width: 720px) {
+  .dropdown-panel,
+  .toggletip-bubble,
+  .toggletip-bubble.toggletip-end {
+    position: fixed;
+    inset-block: auto 1rem;
+    inset-inline: 1rem;
+    inline-size: auto;
+    z-index: 95;
+  }
+}
+
+.kpi-label-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.kpi-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.kpi-chip {
+  padding: 0.22rem 0.55rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  font-family: inherit;
+  font-size: 0.73rem;
+  font-weight: 700;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.kpi-chip[aria-pressed="true"] {
+  border-color: currentColor;
+  box-shadow: 0 0 0 1px currentColor;
+}
+
+/* 3-Step Interactive Triage Checklist */
+.triage-checklist {
+  margin-block-start: 0.9rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-elevated);
+  display: grid;
+  gap: 0.45rem;
+}
+
+.triage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.82rem;
+}
+
+.triage-items {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.triage-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.triage-done {
+  text-decoration: line-through;
+  color: var(--ink-muted);
+}
+
+/* Safety & Undo Callout in Mitigation Panel */
+.safety-callout {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.65rem 0.85rem;
+  margin-block-end: 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  border-inline-start: 3px solid var(--accent);
+  background: var(--bg-elevated);
+  font-size: 0.81rem;
+}
+
+/* Guided 4-Step Floating Tour */
+.tour-highlight {
+  outline: 3px solid var(--accent) !important;
+  outline-offset: 4px;
+  box-shadow: 0 0 0 8px var(--accent-tint) !important;
+}
+
+.tour-card {
+  position: fixed;
+  inset-block-end: 1rem;
+  inset-inline: 1rem;
+  z-index: 80;
+  inline-size: min(380px, calc(100% - 2rem));
+  margin-inline-start: auto;
+  padding: 1rem 1.1rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--accent);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-lg);
+  display: grid;
+  gap: 0.6rem;
+}
+
+.tour-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.tour-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-block-start: 0.2rem;
+}

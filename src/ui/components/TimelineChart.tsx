@@ -42,10 +42,14 @@ export function TimelineChart({
   const activeInspect = hoveredBucket ?? selectedBucket;
 
   return (
-    <section className="panel isolated-section" aria-labelledby={titleId}>
+    <section
+      className="panel isolated-section"
+      data-tour="timeline"
+      aria-labelledby={titleId}
+    >
       <div className="panel-header">
         <div>
-          <h2 id={titleId}>Attack &amp; Traffic Timeline</h2>
+          <h2 id={titleId}>3. Attack &amp; Traffic Timeline</h2>
           <p className="panel-subtitle">
             Click or activate any time bar to filter the Findings table to that window.
           </p>
