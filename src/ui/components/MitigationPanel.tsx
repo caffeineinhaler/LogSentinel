@@ -2,7 +2,6 @@ import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { checkSelfLockout, generateMitigations } from '../../engine/mitigate.ts';
 import type { IpSummary, MitigationFormat } from '../../engine/types.ts';
 import { CopyIcon, DownloadIcon } from './Icons.tsx';
-import { Toggletip } from './Toggletip.tsx';
 
 interface MitigationPanelProps {
   ipSummaries: IpSummary[];
@@ -160,14 +159,9 @@ export function MitigationPanel({
     >
       <div className="panel-header">
         <div>
-          <div className="kpi-label-row" style={{ gap: '0.4rem' }}>
-            <h2 id={headingId}>Firewall &amp; WAF Mitigation Studio</h2>
-            <Toggletip label="About generated firewall rules">
-              Every IP is validated against strict IPv4/IPv6 syntax before rules are generated, and allowlisted IPs are automatically excluded so trusted hosts are never blocked.
-            </Toggletip>
-          </div>
+          <h2 id={headingId}>Firewall Block Rules</h2>
           <p className="panel-subtitle">
-            Strict IP-validated blocklists across UFW, Fail2Ban, Cloudflare WAF, Nginx, Apache, and iptables.
+            Copy ready-to-run commands. Allowlisted IPs are excluded automatically.
           </p>
         </div>
 
@@ -260,10 +254,7 @@ export function MitigationPanel({
           </div>
 
           <div className="safety-callout">
-            <div>
-              <strong>Before You Run:</strong> {activeTabMeta.explain} Make sure your own SSH/admin IP is
-              in the Allowlist so you don&apos;t lock yourself out.
-            </div>
+            <div>{activeTabMeta.explain}</div>
             <div className="mono" style={{ fontSize: '0.75rem', color: 'var(--ink-secondary)' }}>
               {activeTabMeta.undoHint}
             </div>

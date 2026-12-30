@@ -1,46 +1,45 @@
 import type { AnalysisSummary, Severity, Verdict } from '../../engine/types.ts';
-import { Toggletip } from './Toggletip.tsx';
 
 interface SummaryMetricsProps {
   summary: AnalysisSummary;
   analyzing: boolean;
+  liveConnected?: boolean;
+  liveEps?: number | null;
   activeSeverity: 'all' | Severity;
   onSelectSeverity: (sev: 'all' | Severity) => void;
 }
 
 const VERDICT_LABEL: Record<Verdict, string> = {
-  clean: 'Clean Baseline',
-  suspicious: 'Suspicious Probes',
-  under_attack: 'Active Attack Detected',
-  compromise_suspected: 'Compromise Suspected',
+  clean: 'Clean',
+  suspicious: 'Low Risk',
+  under_attack: 'Under Attack',
+  compromise_suspected: 'Breach Suspected',
 };
 
 const FORMAT_LABEL: Record<AnalysisSummary['detectedFormat'], string> = {
-  nginx: 'Nginx / Apache HTTP',
-  ssh_auth: 'OpenSSH / auth.log',
-  ufw: 'UFW Firewall Log',
-  jsonl: 'Structured JSONL',
-  cloudflare: 'Cloudflare Logpush',
-  aws_alb: 'AWS ALB Access Log',
-  caddy: 'Caddy JSON Log',
-  apache_error: 'Apache Error Log',
-  journald: 'systemd journald',
-  custom_mapper: 'Custom Token Map',
-  mixed: 'Mixed (Multi-Source)',
-  unknown: 'Unrecognized Format',
+  nginx: 'Nginx / Apache',
+  ssh_auth: 'OpenSSH',
+  ufw: 'UFW Firewall',
+  jsonl: 'JSON Lines',
+  cloudflare: 'Cloudflare',
+  aws_alb: 'AWS ALB',
+  caddy: 'Caddy',
+  apache_error: 'Apache Error',
+  journald: 'systemd',
+  custom_mapper: 'Custom Map',
+  mixed: 'Multi-Source',
+  unknown: 'Unknown Format',
 };
 
 export function SummaryMetrics({
   summary,
   analyzing,
+  liveConnected = false,
+  liveEps = null,
   activeSeverity,
   onSelectSeverity,
 }: SummaryMetricsProps) {
-  const throughput =
-    summary.durationMs > 0
-      ? Math.round((summary.parsedLines / summary.durationMs) * 1000)
-      : summary.parsedLines;
-
+  const isStandby = summary.totalLines === 0 && !liveConnected;
   const sevChips: Array<{ sev: Severity; label: string; count: number }> = [
     { sev: 'critical', label: 'Crit', count: summary.criticalCount },
     { sev: 'high', label: 'High', count: summary.highCount },
@@ -49,32 +48,23 @@ export function SummaryMetrics({
   ];
 
   return (
-    <section aria-label="Security analysis summary" className="kpi-grid">
-      <article className="kpi-card">
-        <div className="kpi-label-row">
-          <span className="kpi-label">Posture Verdict</span>
-          <Toggletip label="How Posture Verdict is determined">
-            Clean means no alerts; Suspicious means isolated scans; Active Attack means multiple or critical exploits; Compromise Suspected means failed logins were followed by a successful login.
-          </Toggletip>
-        </div>
-        <span className={`verdict-pill verdict-${summary.verdict}`}>
-          {VERDICT_LABEL[summary.verdict]}
+    <section aria-label="Analysis summary" className="kpi-grid apple-stats-strip">
+      <article className="kpi-card apple-stat-card">
+        <span className="kpi-label">Status</span>
+        <span className={isStandby ? 'scope-tag' : `verdict-pill verdict-${summary.verdict}`}>
+          {isStandby ? 'Standby' : VERDICT_LABEL[summary.verdict]}
         </span>
         <span className="kpi-meta tabular">
-          {FORMAT_LABEL[summary.detectedFormat]} &middot; {summary.parsedLines.toLocaleString()} /{' '}
-          {summary.totalLines.toLocaleString()} lines
+          {isStandby
+            ? 'No logs loaded yet'
+            : `${FORMAT_LABEL[summary.detectedFormat]} · ${summary.parsedLines.toLocaleString()} lines`}
         </span>
       </article>
 
-      <article className="kpi-card">
-        <div className="kpi-label-row">
-          <span className="kpi-label">Active Threats (Click to Inspect)</span>
-          <Toggletip label="How threat severity works">
-            Critical/High alerts highlight urgent risks (like SQLi returning HTTP 200/500 or SSH brute force). Click any severity chip to jump directly to matching findings.
-          </Toggletip>
-        </div>
+      <article className="kpi-card apple-stat-card">
+        <span className="kpi-label">Threats Found</span>
         <span className="kpi-value tabular">{summary.totalThreats.toLocaleString()}</span>
-        <div className="kpi-filter-chips" role="group" aria-label="Quick severity filter">
+        <div className="kpi-filter-chips" role="group" aria-label="Filter by severity">
           {sevChips.map((chip) => {
             const pressed = activeSeverity === chip.sev;
             return (
@@ -84,7 +74,6 @@ export function SummaryMetrics({
                 className={`kpi-chip sev-${chip.sev}`}
                 aria-pressed={pressed}
                 onClick={() => onSelectSeverity(pressed ? 'all' : chip.sev)}
-                title={`Filter findings to ${chip.sev} severity`}
               >
                 {chip.count} {chip.label}
               </button>
@@ -93,32 +82,33 @@ export function SummaryMetrics({
         </div>
       </article>
 
-      <article className="kpi-card">
-        <div className="kpi-label-row">
-          <span className="kpi-label">Flagged Sources</span>
-          <Toggletip label="About Flagged Sources and Auto-Ban Score">
-            Each source IP gets a weighted Risk Score from its detected behaviors. IPs reaching your Auto-Ban Score (excluding trusted allowlisted IPs) appear in the firewall blocklist.
-          </Toggletip>
-        </div>
+      <article className="kpi-card apple-stat-card">
+        <span className="kpi-label">IPs to Block</span>
         <span className="kpi-value tabular">
-          {summary.flaggedIps}{' '}
-          <small style={{ fontSize: '0.85rem', fontWeight: 500 }}>/ {summary.uniqueIps} IPs</small>
+          {summary.recommendedBans}
+          <small style={{ fontSize: '0.88rem', fontWeight: 500, color: 'var(--ink-secondary)' }}>
+            {' '}
+            / {summary.uniqueIps}
+          </small>
         </span>
         <span className="kpi-meta tabular">
-          {summary.recommendedBans} exceed ban threshold &middot; {summary.allowlistedEvents}{' '}
-          allowlisted
+          {summary.flaggedIps} flagged &middot; {summary.allowlistedEvents} safe
         </span>
       </article>
 
-      <article className="kpi-card">
-        <div className="kpi-label-row">
-          <span className="kpi-label">Engine Throughput</span>
-        </div>
+      <article className="kpi-card apple-stat-card">
+        <span className="kpi-label">{liveConnected ? 'Live Stream' : 'Scan Time'}</span>
         <span className="kpi-value tabular">
-          {analyzing ? 'Running…' : `${summary.durationMs} ms`}
+          {liveConnected && liveEps !== null
+            ? `${liveEps.toFixed(1)} eps`
+            : analyzing
+              ? 'Scanning…'
+              : isStandby
+                ? 'Idle'
+                : `${summary.durationMs} ms`}
         </span>
-        <span className="kpi-meta tabular">
-          ~{throughput.toLocaleString()} lines/sec (Web Worker)
+        <span className="kpi-meta">
+          {liveConnected ? 'Real-time collector active' : 'Private local analysis'}
         </span>
       </article>
     </section>

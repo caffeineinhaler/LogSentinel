@@ -13,15 +13,12 @@ import type {
   TimelineBucket,
   UnparsedLineSample,
 } from '../../engine/types.ts';
-import type { ViewMode } from './HeaderBar.tsx';
 import { HighlightSnippet } from './HighlightSnippet.tsx';
 import { SortArrowIcon } from './Icons.tsx';
-import { Toggletip } from './Toggletip.tsx';
 
 interface FindingsTableProps {
   findings: Finding[];
   truncatedFindings: boolean;
-  viewMode: ViewMode;
   activeBucket: TimelineBucket | null;
   onClearBucket: () => void;
   malformedLines: number;
@@ -37,6 +34,7 @@ interface FindingsTableProps {
   onSuppressPath: (path: string) => void;
   onSuppressRule: (ruleId: string) => void;
   onInspectIpDossier: (ip: string) => void;
+  onDecodePayload?: (payload: string) => void;
   onOpenFormatMapper: () => void;
   onStatusAnnounce: (msg: string) => void;
 }
@@ -73,7 +71,6 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'bas
 export function FindingsTable({
   findings,
   truncatedFindings,
-  viewMode,
   activeBucket,
   onClearBucket,
   malformedLines,
@@ -89,6 +86,7 @@ export function FindingsTable({
   onSuppressPath,
   onSuppressRule,
   onInspectIpDossier,
+  onDecodePayload,
   onOpenFormatMapper,
   onStatusAnnounce,
 }: FindingsTableProps) {
@@ -224,18 +222,13 @@ export function FindingsTable({
     >
       <div className="panel-header">
         <div>
-          <div className="kpi-label-row" style={{ gap: '0.4rem' }}>
-            <h2 id={headingId}>Threat Findings Explorer</h2>
-            <Toggletip label="About MITRE ATT&CK and IP badges">
-              MITRE tags (like T1110 or T1190) classify the attacker technique. IP Scope distinguishes Public Internet traffic from Private LAN or Loopback traffic.
-            </Toggletip>
-          </div>
+          <h2 id={headingId}>Threats</h2>
           <p className="panel-subtitle tabular">
             Showing {filteredAndSorted.length.toLocaleString()} of{' '}
-            {findings.length.toLocaleString()} findings
-            {truncatedFindings ? ' (capped by Max Findings parameter)' : ''}
-            {ipFilter ? ` · IP ${ipFilter}` : ''}
-            {activeBucket ? ` · Window ${activeBucket.label} UTC` : ''}
+            {findings.length.toLocaleString()}
+            {truncatedFindings ? ' (truncated)' : ''}
+            {ipFilter ? ` · ${ipFilter}` : ''}
+            {activeBucket ? ` · ${activeBucket.label} UTC` : ''}
           </p>
         </div>
 
@@ -435,7 +428,7 @@ export function FindingsTable({
                   </button>
                 </th>
                 <th scope="col">
-                  {viewMode === 'guided' ? 'What Happened & Log Evidence' : 'Evidence & Payload'}
+                  What Happened &amp; Fix
                 </th>
                 <th scope="col" aria-sort={sortKey === 'count' ? sortDir : undefined}>
                   <button
@@ -475,45 +468,29 @@ export function FindingsTable({
                         className="btn btn-sm btn-ghost mono"
                         style={{ padding: '0.1rem 0.25rem', textAlign: 'start' }}
                         onClick={() => onInspectIpDossier(f.sourceIp)}
-                        title="Open Kill-Chain Dossier for this IP"
+                        title="View IP activity timeline"
                       >
                         {f.sourceIp}
                       </button>
-                      <div className="meta-badges">
-                        {viewMode === 'soc' && (
-                          <span className="scope-tag">{IP_SCOPE_LABEL[f.ipScope]}</span>
-                        )}
-                        {f.sourceFile && sourceFiles.length > 1 && (
+                      {f.sourceFile && sourceFiles.length > 1 && (
+                        <div className="meta-badges">
                           <span className="scope-tag mono">{f.sourceFile}</span>
-                        )}
-                      </div>
+                        </div>
+                      )}
                     </td>
                     <td>
                       <div style={{ fontWeight: 600 }}>{f.ruleName}</div>
                       <div className="meta-badges">
-                        {viewMode === 'guided' ? (
-                          <span className="scope-tag">
-                            {CATEGORY_DISPLAY_NAMES[f.category]}
-                          </span>
-                        ) : (
-                          <>
-                            <span className="mitre-tag" title={f.mitreName}>
-                              {f.mitreId} &middot; {CATEGORY_DISPLAY_NAMES[f.category]}
-                            </span>
-                            <span className="scope-tag mono">
-                              {f.ruleId} (+{f.score})
-                            </span>
-                          </>
-                        )}
+                        <span className="scope-tag">
+                          {CATEGORY_DISPLAY_NAMES[f.category]}
+                        </span>
                       </div>
                     </td>
                     <td className="evidence-cell">
-                      <div>{viewMode === 'guided' ? f.plainSummary : f.evidence}</div>
-                      {viewMode === 'guided' && (
-                        <div className="fix-hint-line">
-                          <strong>Fix:</strong> {f.remediation}
-                        </div>
-                      )}
+                      <div>{f.plainSummary}</div>
+                      <div className="fix-hint-line">
+                        <strong>Fix:</strong> {f.remediation}
+                      </div>
                       {impactLabel && (
                         <div className="meta-badges">
                           <span className={`impact-tag impact-${f.impactTag}`}>
@@ -521,19 +498,9 @@ export function FindingsTable({
                           </span>
                         </div>
                       )}
-                      <div
-                        className="mono"
-                        style={{
-                          fontSize: '0.73rem',
-                          color: 'var(--ink-muted)',
-                          marginBlockStart: '0.25rem',
-                        }}
-                      >
-                        <HighlightSnippet text={f.rawSnippet} highlight={f.matchedText} />
-                      </div>
                     </td>
                     <td className="tabular">
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                         <span>{f.eventCount}</span>
                         <button
                           type="button"
@@ -543,6 +510,16 @@ export function FindingsTable({
                         >
                           Inspect
                         </button>
+                        {onDecodePayload && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost no-print"
+                            onClick={() => onDecodePayload(f.requestPath || f.rawSnippet)}
+                            aria-label={`Decode payload at line ${f.lineNumber}`}
+                          >
+                            Decode
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -694,6 +671,19 @@ export function FindingsTable({
               >
                 Mute Rule ({inspectedFinding.ruleId})
               </button>
+              {onDecodePayload && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    const target = inspectedFinding.requestPath || inspectedFinding.rawSnippet;
+                    setInspectedFinding(null);
+                    onDecodePayload(target);
+                  }}
+                >
+                  Decode in Workbench
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-primary"

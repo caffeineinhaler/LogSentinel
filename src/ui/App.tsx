@@ -5,18 +5,18 @@ import {
   useRef,
   useState,
 } from 'react';
-import { SAMPLE_DATASETS, generateStressLog } from '../data/samples.ts';
+import { SAMPLE_DATASETS } from '../data/samples.ts';
 import { analyzeLogSources } from '../engine/analyzer.ts';
 import { DEFAULT_CONFIG, normalizeConfig } from '../engine/config.ts';
 import {
   generateMarkdownReport,
   generateSarifReport,
+  generateStixBundle,
   redactLogText,
 } from '../engine/reportExport.ts';
 import type {
   AnalysisConfig,
   AnalysisReport,
-  CustomFormatMapping,
   IpSummary,
   LogSourceInput,
   Severity,
@@ -35,31 +35,42 @@ import {
   LogAnalyzerClient,
   readMultipleFilesWithProgress,
 } from '../worker/client.ts';
-import { ExportHistoryPanel } from './components/ExportHistoryPanel.tsx';
+import {
+  buildAgentEndpoint,
+  clearAgentBuffers,
+  ingestToAgent,
+  isLocalhostOrigin,
+  probeLiveAgentHealth,
+  pushAgentConfig,
+  type HostTelemetrySnapshot,
+  type LiveAgentSnapshot,
+  type LiveFeedEntry,
+  type LiveRateStats,
+} from '../worker/liveClient.ts';
 import {
   CommandPalette,
   type CommandPaletteAction,
 } from './components/CommandPalette.tsx';
+import { ExportHistoryPanel } from './components/ExportHistoryPanel.tsx';
 import { FindingsTable } from './components/FindingsTable.tsx';
-import { FormatMapperDialog } from './components/FormatMapperDialog.tsx';
-import {
-  HeaderBar,
-  type ViewMode,
-  type WorkspaceTab,
-} from './components/HeaderBar.tsx';
-import {
-  IncidentNarrative,
-  type AnalysisSnapshot,
-} from './components/IncidentNarrative.tsx';
+import { HeaderBar } from './components/HeaderBar.tsx';
+import { IntelPage } from './components/IntelPage.tsx';
 import { IpDossierDialog } from './components/IpDossierDialog.tsx';
 import { IpLeaderboard } from './components/IpLeaderboard.tsx';
+import { LiveMonitorPage } from './components/LiveMonitorPage.tsx';
 import { MitigationPanel } from './components/MitigationPanel.tsx';
-import { ParametersDialog } from './components/ParametersDialog.tsx';
+import { PayloadWorkbench } from './components/PayloadWorkbench.tsx';
+import { RulesPage } from './components/RulesPage.tsx';
 import { SourceIngestionCard } from './components/SourceIngestionCard.tsx';
 import { SummaryMetrics } from './components/SummaryMetrics.tsx';
-import { TimelineChart } from './components/TimelineChart.tsx';
 import { OPEN_SOURCE_PALETTES, setGlobalAppearance } from './components/ThemeToggle.tsx';
-import { TourOverlay } from './components/TourOverlay.tsx';
+import { TimelineChart } from './components/TimelineChart.tsx';
+import {
+  APP_ROUTES,
+  pushRouteHistory,
+  resolveRouteFromLocation,
+  type AppRoute,
+} from './router.ts';
 
 const CONFIG_STORAGE_KEY = 'logsentinel-config-v1';
 
@@ -84,6 +95,24 @@ function loadInitialConfig(): AnalysisConfig {
     // Ignore storage errors
   }
   return DEFAULT_CONFIG;
+}
+
+function emptyRateStats(): LiveRateStats {
+  return {
+    epsCurrent: 0,
+    eps10s: 0,
+    epsPeak: 0,
+    totalReceivedLines: 0,
+    buckets60s: Array.from({ length: 30 }, (_, idx) => {
+      const secFromNow = (29 - idx) * 2;
+      return {
+        secOffset: -secFromNow,
+        label: secFromNow === 0 ? 'now' : `-${secFromNow}s`,
+        events: 0,
+        threats: 0,
+      };
+    }),
+  };
 }
 
 function countCustomModifications(cfg: AnalysisConfig): number {
@@ -112,10 +141,10 @@ function countCustomModifications(cfg: AnalysisConfig): number {
 }
 
 const VERDICT_HEADLINE: Record<Verdict, string> = {
-  clean: 'Everything looks quiet — zero active threats detected.',
-  suspicious: 'Automated probing spotted — low immediate impact.',
-  under_attack: 'Active attack probes detected — review and contain offending IPs.',
-  compromise_suspected: 'Account compromise suspected — block attacking IPs and rotate keys.',
+  clean: 'No active threats found.',
+  suspicious: 'Minor probing observed.',
+  under_attack: 'Active attack detected.',
+  compromise_suspected: 'Account breach detected.',
 };
 
 function triggerDownload(content: string, filename: string, mimeType: string) {
@@ -130,35 +159,80 @@ function triggerDownload(content: string, filename: string, mimeType: string) {
 
 export function App() {
   const [config, setConfig] = useState<AnalysisConfig>(() => loadInitialConfig());
-  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('overview');
-  const [viewMode, setViewMode] = useState<ViewMode>('guided');
-  const [activeSampleId, setActiveSampleId] = useState<string>(SAMPLE_DATASETS[0].id);
-  const [sourceLabel, setSourceLabel] = useState<string>(SAMPLE_DATASETS[0].label);
-  const [sources, setSources] = useState<LogSourceInput[]>(SAMPLE_DATASETS[0].sources);
+  const [activeRoute, setActiveRoute] = useState<AppRoute>(() => resolveRouteFromLocation());
+  const [activeSampleId, setActiveSampleId] = useState<string>('');
+  const [sourceLabel, setSourceLabel] = useState<string>('Awaiting telemetry stream or log file');
+  const [sources, setSources] = useState<LogSourceInput[]>([]);
   const [report, setReport] = useState<AnalysisReport>(() =>
-    analyzeLogSources(SAMPLE_DATASETS[0].sources, loadInitialConfig())
+    analyzeLogSources([], loadInitialConfig())
   );
   const [analyzing, setAnalyzing] = useState(false);
   const [streamProgress, setStreamProgress] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [paramsOpen, setParamsOpen] = useState(false);
-  const [mapperOpen, setMapperOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
-  const [tourStep, setTourStep] = useState<number | null>(null);
   const [dossierIp, setDossierIp] = useState<IpSummary | null>(null);
-  const [watchingFileName, setWatchingFileName] = useState<string | null>(null);
+  const [decoderPayload, setDecoderPayload] = useState<string>('');
 
+  // Real-time stream & collector state (zero fake metrics)
+  const [agentBaseUrl, setAgentBaseUrl] = useState<string | null>(null);
+  const [customStreamStatus, setCustomStreamStatus] = useState<string | null>(null);
+  const [streamPaused, setStreamPaused] = useState(false);
+  const [watchingFileName, setWatchingFileName] = useState<string | null>(null);
+  const [recentEntries, setRecentEntries] = useState<LiveFeedEntry[]>([]);
+  const [rateStats, setRateStats] = useState<LiveRateStats>(() => emptyRateStats());
+  const [telemetry, setTelemetry] = useState<HostTelemetrySnapshot | null>(null);
+
+  // Filters & History
   const [urgentOnly, setUrgentOnly] = useState(false);
   const [ipFilter, setIpFilter] = useState('');
   const [severityFilter, setSeverityFilter] = useState<'all' | Severity>('all');
   const [selectedBucket, setSelectedBucket] = useState<TimelineBucket | null>(null);
-  const [snapshot, setSnapshot] = useState<AnalysisSnapshot | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [statusMessage, setStatusMessage] = useState('');
 
+  const mainRef = useRef<HTMLElement>(null);
   const clientRef = useRef<LogAnalyzerClient | null>(null);
   const readAbortRef = useRef<AbortController | null>(null);
   const watchTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const eventSourceRef = useRef<EventSource | null>(null);
+  const webSocketRef = useRef<WebSocket | null>(null);
+  const pausedRef = useRef(false);
+  const customLinesRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    pausedRef.current = streamPaused;
+  }, [streamPaused]);
+
+  const navigate = useCallback((nextRoute: AppRoute, skipPush = false) => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    const apply = () => {
+      if (!skipPush) {
+        pushRouteHistory(nextRoute);
+        window.scrollTo?.({ top: 0, behavior: 'instant' as ScrollBehavior });
+      }
+      setActiveRoute(nextRoute);
+    };
+
+    if (
+      !prefersReduced &&
+      typeof document !== 'undefined' &&
+      'startViewTransition' in document
+    ) {
+      const vt = (
+        document as unknown as {
+          startViewTransition: (cb: () => void) => { finished: Promise<void> };
+        }
+      ).startViewTransition(apply);
+      vt.finished.finally(() => {
+        mainRef.current?.focus();
+      });
+    } else {
+      apply();
+    }
+  }, []);
 
   const stopLiveWatch = useCallback(() => {
     if (watchTimerRef.current !== null) {
@@ -168,14 +242,160 @@ export function App() {
     setWatchingFileName(null);
   }, []);
 
+  const disconnectRemoteStreams = useCallback(() => {
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close();
+      eventSourceRef.current = null;
+    }
+    if (webSocketRef.current) {
+      webSocketRef.current.close();
+      webSocketRef.current = null;
+    }
+    setAgentBaseUrl(null);
+    setCustomStreamStatus(null);
+  }, []);
+
+  const applyAgentSnapshot = useCallback((snap: LiveAgentSnapshot) => {
+    if (pausedRef.current) return;
+    setActiveSampleId('live-agent');
+    setSourceLabel(snap.sourceLabel);
+    setSources(snap.sources);
+    setRecentEntries(snap.recentEntries);
+    setRateStats(snap.rateStats);
+    setTelemetry(snap.telemetry);
+    setReport(snap.report);
+  }, []);
+
+  const connectHostAgent = useCallback(
+    async (customOrigin?: string) => {
+      disconnectRemoteStreams();
+      const probe = await probeLiveAgentHealth(customOrigin);
+      if (!probe.available || probe.baseUrl === null) {
+        setStatusMessage('Collector agent not reachable at that URL.');
+        return;
+      }
+
+      const baseUrl = probe.baseUrl;
+      setAgentBaseUrl(baseUrl);
+      const streamUrl = buildAgentEndpoint(baseUrl, '/api/stream');
+
+      try {
+        const es = new EventSource(streamUrl);
+        eventSourceRef.current = es;
+
+        es.addEventListener('snapshot', (e) => {
+          const snap = JSON.parse((e as MessageEvent<string>).data) as LiveAgentSnapshot;
+          applyAgentSnapshot(snap);
+        });
+
+        es.addEventListener('telemetry', (e) => {
+          if (pausedRef.current) return;
+          const payload = JSON.parse((e as MessageEvent<string>).data) as {
+            telemetry: HostTelemetrySnapshot | null;
+            rateStats: LiveRateStats;
+          };
+          setTelemetry(payload.telemetry);
+          setRateStats(payload.rateStats);
+        });
+
+        es.addEventListener('events', (e) => {
+          if (pausedRef.current) return;
+          const payload = JSON.parse((e as MessageEvent<string>).data) as {
+            entries: LiveFeedEntry[];
+            rateStats: LiveRateStats;
+          };
+          setRateStats(payload.rateStats);
+          setRecentEntries((prev) => [...payload.entries, ...prev].slice(0, 120));
+        });
+
+        es.onerror = () => {
+          setStatusMessage('Live agent connection interrupted — retrying automatically.');
+        };
+
+        // Sync initial rules config immediately
+        void pushAgentConfig(baseUrl, config);
+        setStatusMessage('Connected to real-time host collector.');
+      } catch {
+        setStatusMessage('Failed to open live SSE stream.');
+      }
+    },
+    [applyAgentSnapshot, config, disconnectRemoteStreams]
+  );
+
+  const connectCustomStream = useCallback(
+    (url: string, kind: 'sse' | 'ws') => {
+      disconnectRemoteStreams();
+      stopLiveWatch();
+      customLinesRef.current = [];
+      setActiveSampleId('custom-stream');
+      setSourceLabel(`Live ${kind.toUpperCase()} (${url})`);
+
+      const pushLine = (rawLine: string) => {
+        if (pausedRef.current) return;
+        const lines = rawLine
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        if (lines.length === 0) return;
+
+        customLinesRef.current = customLinesRef.current.concat(lines).slice(-2500);
+        setSources([{ name: `${kind}-stream.log`, content: customLinesRef.current.join('\n') }]);
+
+        const nowIso = new Date().toISOString();
+        const feed: LiveFeedEntry[] = lines.map((line, i) => ({
+          id: Date.now() + i,
+          receivedAtIso: nowIso,
+          source: `${kind}-stream`,
+          line,
+        }));
+        setRecentEntries((prev) => [...feed, ...prev].slice(0, 120));
+      };
+
+      if (kind === 'sse') {
+        const es = new EventSource(url);
+        eventSourceRef.current = es;
+        setCustomStreamStatus(`SSE: ${url}`);
+        es.onmessage = (ev) => pushLine(String(ev.data ?? ''));
+        es.onerror = () => setCustomStreamStatus(`SSE Reconnecting: ${url}`);
+      } else {
+        const ws = new WebSocket(url);
+        webSocketRef.current = ws;
+        setCustomStreamStatus(`WS Connecting: ${url}`);
+        ws.onopen = () => setCustomStreamStatus(`WS Connected: ${url}`);
+        ws.onmessage = (ev) => pushLine(String(ev.data ?? ''));
+        ws.onclose = () => setCustomStreamStatus(`WS Closed: ${url}`);
+      }
+    },
+    [disconnectRemoteStreams, stopLiveWatch]
+  );
+
+  useEffect(() => {
+    const meta = APP_ROUTES.find((r) => r.id === activeRoute);
+    if (meta) document.title = meta.title;
+  }, [activeRoute]);
+
   useEffect(() => {
     const client = new LogAnalyzerClient();
     clientRef.current = client;
+
     void listHistoryEntries()
       .then((entries) => setHistory(entries))
       .catch(() => {
-        // Non-fatal if IndexedDB unavailable
+        // Non-fatal
       });
+
+    // Only auto-probe same-origin collector when running locally (avoids static 404 console spam)
+    if (isLocalhostOrigin()) {
+      void probeLiveAgentHealth().then((probe) => {
+        if (probe.available) {
+          void connectHostAgent();
+        }
+      });
+    }
+
+    const handlePopState = () => {
+      navigate(resolveRouteFromLocation(), true);
+    };
 
     const handleGlobalKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -183,29 +403,47 @@ export function App() {
         setCommandOpen((v) => !v);
       }
     };
+
+    window.addEventListener('popstate', handlePopState);
     window.addEventListener('keydown', handleGlobalKey);
 
     return () => {
+      window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('keydown', handleGlobalKey);
       stopLiveWatch();
+      disconnectRemoteStreams();
       readAbortRef.current?.abort();
       client.dispose();
       clientRef.current = null;
     };
-  }, [stopLiveWatch]);
+    // Run once on mount cleanly
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     try {
       localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
     } catch {
-      // Non-fatal if storage disabled
+      // Non-fatal
     }
-  }, [config]);
+    if (agentBaseUrl !== null) {
+      void pushAgentConfig(agentBaseUrl, config);
+    }
+  }, [config, agentBaseUrl]);
 
   useEffect(() => {
+    // When live agent streams, snapshots already deliver correlated report cleanly;
+    // still run worker when local files/fixtures/pasted logs change!
+    if (activeSampleId === 'live-agent' && agentBaseUrl !== null) return;
     let active = true;
     const client = clientRef.current;
     if (!client) return;
+
+    if (sources.length === 0) {
+      setReport(analyzeLogSources([], config));
+      setAnalyzing(false);
+      return;
+    }
 
     setAnalyzing(true);
     client
@@ -224,7 +462,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [sources, config]);
+  }, [sources, config, activeSampleId, agentBaseUrl]);
 
   const customParamCount = useMemo(() => countCustomModifications(config), [config]);
 
@@ -237,27 +475,18 @@ export function App() {
 
   const handleSelectSample = (sampleId: string) => {
     stopLiveWatch();
+    disconnectRemoteStreams();
     readAbortRef.current?.abort();
     setStreamProgress(null);
     const found = SAMPLE_DATASETS.find((s) => s.id === sampleId);
     if (!found) return;
     setActiveSampleId(found.id);
-    setSourceLabel(found.label);
+    setSourceLabel(`Fixture: ${found.label}`);
     clearInvestigationFilters();
     setSources(found.sources);
-    setStatusMessage(`Loaded ${found.label} dataset.`);
-  };
-
-  const handleRunStressBenchmark = () => {
-    stopLiveWatch();
-    readAbortRef.current?.abort();
-    setStreamProgress(null);
-    const generated = generateStressLog(5000);
-    setActiveSampleId('benchmark');
-    setSourceLabel('5,000-Line Stress Benchmark');
-    clearInvestigationFilters();
-    setSources([{ name: 'benchmark-5k.log', content: generated }]);
-    setStatusMessage('Running 5,000-line stress benchmark in Web Worker.');
+    setRecentEntries([]);
+    setRateStats(emptyRateStats());
+    setStatusMessage(`Loaded offline test fixture ${found.label}.`);
   };
 
   const startLiveWatch = useCallback(async () => {
@@ -273,7 +502,7 @@ export function App() {
 
     if (typeof picker !== 'function') {
       setStatusMessage(
-        'Live Watch requires Chromium File System Access API (Chrome/Edge). Use Choose File(s) or CLI --watch.'
+        'Watch File requires Chromium File System Access API. Drop files or use Local Agent instead.'
       );
       return;
     }
@@ -282,6 +511,7 @@ export function App() {
       const [handle] = await picker({ multiple: false });
       if (!handle) return;
       stopLiveWatch();
+      disconnectRemoteStreams();
 
       let lastSize = -1;
       let lastMod = -1;
@@ -290,33 +520,51 @@ export function App() {
         try {
           const file = await handle.getFile();
           if (file.size === lastSize && file.lastModified === lastMod) return;
+          const prevSize = lastSize;
           lastSize = file.size;
           lastMod = file.lastModified;
+
           const { sources: updatedSources } = await readMultipleFilesWithProgress(
             [file],
             config.maxInputBytes,
             () => {}
           );
           setActiveSampleId('live-watch');
-          setSourceLabel(`Live Watch: ${file.name}`);
+          setSourceLabel(`Watching: ${file.name}`);
           setSources(updatedSources);
+
+          const lines = updatedSources[0]?.content.split(/\r?\n/).filter(Boolean) ?? [];
+          const tail = prevSize >= 0 ? lines.slice(-25) : lines.slice(-40);
+          const nowIso = new Date().toISOString();
+          setRecentEntries((prev) =>
+            [
+              ...tail.reverse().map((line, i) => ({
+                id: Date.now() + i,
+                receivedAtIso: nowIso,
+                source: file.name,
+                line,
+              })),
+              ...prev,
+            ].slice(0, 120)
+          );
         } catch {
-          // Ignore transient read error during log rotation
+          // Ignore rotation read error
         }
       };
 
       await pollFile();
       setWatchingFileName(handle.name);
-      setStatusMessage(`Live watching ${handle.name} every 2s.`);
-      watchTimerRef.current = setInterval(() => void pollFile(), 2000);
+      setStatusMessage(`Watching ${handle.name} in real time.`);
+      watchTimerRef.current = setInterval(() => void pollFile(), 1500);
     } catch {
-      // User cancelled picker
+      // Cancelled
     }
-  }, [config.maxInputBytes, stopLiveWatch]);
+  }, [config.maxInputBytes, disconnectRemoteStreams, stopLiveWatch]);
 
   const ingestFiles = useCallback(
     async (files: File[]) => {
       if (files.length === 0) return;
+      disconnectRemoteStreams();
       readAbortRef.current?.abort();
       const controller = new AbortController();
       readAbortRef.current = controller;
@@ -337,14 +585,11 @@ export function App() {
         clearInvestigationFilters();
         setSources(nextSources);
         setStatusMessage(
-          truncated
-            ? `Loaded first ${(config.maxInputBytes / (1024 * 1024)).toFixed(0)} MB across ${files.length} file(s).`
-            : `Loaded ${label} for analysis.`
+          truncated ? `Loaded first part of ${label}.` : `Analyzed ${label}.`
         );
       } catch (err) {
         if ((err as Error)?.name !== 'AbortError') {
-          const msg = err instanceof Error ? err.message : 'Failed to read selected file(s).';
-          setStatusMessage(msg);
+          setStatusMessage(err instanceof Error ? err.message : 'Failed to read file.');
         }
       } finally {
         if (readAbortRef.current === controller) {
@@ -352,7 +597,7 @@ export function App() {
         }
       }
     },
-    [config.maxInputBytes]
+    [config.maxInputBytes, disconnectRemoteStreams]
   );
 
   const handleToggleAllowlist = (ip: string) => {
@@ -361,9 +606,7 @@ export function App() {
       const nextList = exists
         ? prev.allowlistIps.filter((entry) => entry !== ip)
         : [...prev.allowlistIps, ip];
-      setStatusMessage(
-        exists ? `Removed ${ip} from allowlist.` : `Added ${ip} to trusted allowlist.`
-      );
+      setStatusMessage(exists ? `Removed ${ip} from trusted list.` : `Trusted ${ip}.`);
       return normalizeConfig({ ...prev, allowlistIps: nextList });
     });
   };
@@ -373,7 +616,7 @@ export function App() {
     if (!cleanPrefix) return;
     setConfig((prev) => {
       if (prev.suppressedPaths.includes(cleanPrefix)) return prev;
-      setStatusMessage(`Muted false-positive path prefix ${cleanPrefix}.`);
+      setStatusMessage(`Muted path ${cleanPrefix}.`);
       return normalizeConfig({
         ...prev,
         suppressedPaths: [...prev.suppressedPaths, cleanPrefix],
@@ -384,24 +627,12 @@ export function App() {
   const handleSuppressRule = (ruleId: string) => {
     setConfig((prev) => {
       if (prev.suppressedRuleIds.includes(ruleId)) return prev;
-      setStatusMessage(`Muted rule ${ruleId} across this workspace.`);
+      setStatusMessage(`Muted rule ${ruleId}.`);
       return normalizeConfig({
         ...prev,
         suppressedRuleIds: [...prev.suppressedRuleIds, ruleId],
       });
     });
-  };
-
-  const handleApplyCustomMapping = (mapping: CustomFormatMapping) => {
-    setConfig((prev) =>
-      normalizeConfig({
-        ...prev,
-        format: 'custom_mapper',
-        customMapping: mapping,
-      })
-    );
-    setMapperOpen(false);
-    setStatusMessage('Applied custom column mapping and switched parser to custom_mapper.');
   };
 
   const handleInspectIpDossier = (ip: string) => {
@@ -415,7 +646,7 @@ export function App() {
       'logsentinel-report.json',
       'application/json;charset=utf-8'
     );
-    setStatusMessage('Downloaded JSON analysis report.');
+    setStatusMessage('Downloaded JSON report.');
   };
 
   const handleDownloadMarkdown = () => {
@@ -424,7 +655,7 @@ export function App() {
       'logsentinel-incident-brief.md',
       'text/markdown;charset=utf-8'
     );
-    setStatusMessage('Downloaded Executive Markdown incident brief.');
+    setStatusMessage('Downloaded Markdown report.');
   };
 
   const handleDownloadSarif = () => {
@@ -433,39 +664,43 @@ export function App() {
       'logsentinel-report.sarif.json',
       'application/sarif+json;charset=utf-8'
     );
-    setStatusMessage('Downloaded SARIF v2.1 security report.');
+    setStatusMessage('Downloaded SARIF report.');
+  };
+
+  const handleDownloadStix = () => {
+    triggerDownload(
+      generateStixBundle(report, sourceLabel),
+      'logsentinel-iocs.stix.json',
+      'application/stix+json;charset=utf-8'
+    );
+    setStatusMessage('Downloaded STIX 2.1 IOC Bundle.');
   };
 
   const handleDownloadRedacted = () => {
     const combined = sources
       .map((s) => (sources.length > 1 ? `=== ${s.name} ===\n${s.content}` : s.content))
       .join('\n\n');
-    const redacted = redactLogText(combined);
-    triggerDownload(
-      redacted,
-      'logsentinel-redacted.log',
-      'text/plain;charset=utf-8'
-    );
-    setStatusMessage('Downloaded privacy-redacted log copy.');
+    triggerDownload(redactLogText(combined), 'logsentinel-redacted.log', 'text/plain;charset=utf-8');
+    setStatusMessage('Downloaded redacted logs.');
   };
 
   const handleSaveHistory = async () => {
     const entry = createHistoryEntry(report, sourceLabel);
     const updated = await saveHistoryEntry(entry);
     setHistory(updated);
-    setStatusMessage(`Saved analysis snapshot for ${sourceLabel} to history.`);
+    setStatusMessage(`Saved snapshot for ${sourceLabel}.`);
   };
 
   const handleDeleteHistory = async (id: string) => {
     const updated = await deleteHistoryEntry(id);
     setHistory(updated);
-    setStatusMessage('Removed entry from analysis history.');
+    setStatusMessage('Removed snapshot.');
   };
 
   const handleClearHistory = async () => {
     const updated = await clearHistoryEntries();
     setHistory(updated);
-    setStatusMessage('Cleared local analysis history.');
+    setStatusMessage('Cleared history.');
   };
 
   const handleCopyShareLink = async (cfg: AnalysisConfig) => {
@@ -475,119 +710,138 @@ export function App() {
       const url = new URL(window.location.href);
       url.searchParams.set('cfg', encoded);
       await navigator.clipboard.writeText(url.toString());
-      setStatusMessage('Copied shareable parameter link to clipboard.');
+      setStatusMessage('Copied share link.');
     } catch {
-      setStatusMessage('Unable to copy link; export JSON config instead.');
+      setStatusMessage('Export JSON config instead.');
     }
+  };
+
+  const handleIngestLiveLines = async (src: string, rawText: string) => {
+    if (agentBaseUrl !== null) {
+      const res = await ingestToAgent(agentBaseUrl, src, rawText);
+      setStatusMessage(`Streamed ${res.ingested} lines (${res.threatsTriggered} threats matched).`);
+      return;
+    }
+    const existing = sources[0]?.content ? `${sources[0].content}\n` : '';
+    const updatedContent = `${existing}${rawText}`;
+    setActiveSampleId('manual-live');
+    setSourceLabel('Local Session Stream');
+    setSources([{ name: src, content: updatedContent }]);
+    const nowIso = new Date().toISOString();
+    const lines = rawText.split(/\r?\n/).filter(Boolean);
+    setRecentEntries((prev) =>
+      [
+        ...lines.map((line, i) => ({
+          id: Date.now() + i,
+          receivedAtIso: nowIso,
+          source: src,
+          line,
+        })),
+        ...prev,
+      ].slice(0, 120)
+    );
+    setStatusMessage(`Injected ${lines.length} local event(s).`);
+  };
+
+  const handleClearAllStreams = async () => {
+    stopLiveWatch();
+    if (agentBaseUrl !== null) {
+      await clearAgentBuffers(agentBaseUrl);
+    } else {
+      customLinesRef.current = [];
+      setSources([]);
+      setRecentEntries([]);
+      setRateStats(emptyRateStats());
+      setActiveSampleId('');
+      setSourceLabel('Awaiting telemetry stream or log file');
+    }
+    setStatusMessage('Cleared stream buffers.');
   };
 
   const paletteActions = useMemo<CommandPaletteAction[]>(() => {
     const base: CommandPaletteAction[] = [
       {
         id: 'nav-overview',
-        group: 'Navigate',
-        label: 'Go to Overview',
-        hint: 'View',
-        keywords: 'home summary hero verdict',
-        run: () => setWorkspaceTab('overview'),
+        group: 'Pages',
+        label: 'Overview — System Command Center',
+        keywords: 'home summary hero',
+        run: () => navigate('overview'),
       },
       {
-        id: 'nav-investigate',
-        group: 'Navigate',
-        label: `Go to Investigate (${report.summary.totalThreats})`,
-        hint: 'Findings',
-        keywords: 'table filter rules search',
-        run: () => setWorkspaceTab('investigate'),
+        id: 'nav-live',
+        group: 'Pages',
+        label: 'Live — Real-Time Monitor & Kernel Sockets',
+        keywords: 'live tail stream journald sockets proc cpu',
+        run: () => navigate('live'),
       },
       {
-        id: 'nav-urgent',
-        group: 'Navigate',
-        label: `Review Urgent Findings (${report.summary.urgentCount})`,
-        hint: 'Critical',
-        keywords: 'urgent priority triage',
-        run: () => {
-          setUrgentOnly(true);
-          setWorkspaceTab('investigate');
-        },
+        id: 'nav-threats',
+        group: 'Pages',
+        label: `Threats — Hunter & Payload Decoder (${report.summary.totalThreats})`,
+        keywords: 'findings investigate search decoder base64 jwt',
+        run: () => navigate('threats'),
       },
       {
-        id: 'nav-respond',
-        group: 'Navigate',
-        label: `Go to Respond & History (${report.summary.recommendedBans} bans)`,
-        hint: 'Firewall',
-        keywords: 'ufw fail2ban cloudflare export history',
-        run: () => setWorkspaceTab('respond'),
+        id: 'nav-intel',
+        group: 'Pages',
+        label: 'Intel — IP, OSINT & IOC Profiler',
+        keywords: 'shodan rdap cve asn ioc intel',
+        run: () => navigate('intel'),
       },
       {
-        id: 'mode-toggle',
-        group: 'View',
-        label: viewMode === 'guided' ? 'Switch to SOC Technical View' : 'Switch to Guided View',
-        hint: 'Detail',
-        keywords: 'mitre technical beginner plain',
-        run: () => setViewMode((v) => (v === 'guided' ? 'soc' : 'guided')),
+        id: 'nav-firewall',
+        group: 'Pages',
+        label: `Firewall — Block Rules & STIX Export (${report.summary.recommendedBans})`,
+        keywords: 'ufw fail2ban cloudflare stix sarif history',
+        run: () => navigate('firewall'),
       },
       {
-        id: 'open-params',
-        group: 'Tools',
-        label: 'Open Detection Parameters & Custom Rules',
-        hint: 'Config',
-        keywords: 'threshold preset allowlist regex suppress',
-        run: () => setParamsOpen(true),
-      },
-      {
-        id: 'open-mapper',
-        group: 'Tools',
-        label: 'Launch Visual Log Format Mapper',
-        hint: 'Parser',
-        keywords: 'columns tokens custom format',
-        run: () => setMapperOpen(true),
-      },
-      {
-        id: 'start-tour',
-        group: 'Tools',
-        label: 'Start 30s Interactive Guided Tour',
-        hint: 'Help',
-        keywords: 'onboarding walkthrough tutorial',
-        run: () => setTourStep(0),
+        id: 'nav-rules',
+        group: 'Pages',
+        label: 'Rules — Detection Engineering & Schema Mapper',
+        keywords: 'threshold regex custom rules mapper',
+        run: () => navigate('rules'),
       },
       {
         id: 'save-history',
-        group: 'History',
-        label: 'Save Current Analysis Run to History',
-        hint: 'IndexedDB',
-        keywords: 'snapshot compare trend',
+        group: 'Save',
+        label: 'Save Snapshot to History',
+        keywords: 'compare baseline history',
         run: () => void handleSaveHistory(),
+      },
+      {
+        id: 'export-stix',
+        group: 'Export',
+        label: 'Download STIX 2.1 IOC Bundle',
+        keywords: 'stix ioc threat intelligence',
+        run: handleDownloadStix,
       },
       {
         id: 'export-sarif',
         group: 'Export',
-        label: 'Download SARIF v2.1 Report (.sarif.json)',
-        hint: 'SARIF',
-        keywords: 'github security siem export',
+        label: 'Download SARIF Report',
+        keywords: 'sarif github security',
         run: handleDownloadSarif,
       },
       {
         id: 'export-redacted',
         group: 'Export',
-        label: 'Download Privacy-Redacted Log (.log)',
-        hint: 'Privacy',
-        keywords: 'anonymize scrub ip secret token',
+        label: 'Download Redacted Logs',
+        keywords: 'privacy redact mask',
         run: handleDownloadRedacted,
       },
       {
         id: 'scheme-dark',
         group: 'Theme',
-        label: 'Switch Color Mode: Dark',
-        hint: 'Dark',
-        keywords: 'appearance night mode',
+        label: 'Dark Appearance',
+        keywords: 'dark night mode',
         run: () => setGlobalAppearance('dark', undefined),
       },
       {
         id: 'scheme-light',
         group: 'Theme',
-        label: 'Switch Color Mode: Light',
-        hint: 'Light',
-        keywords: 'appearance day mode',
+        label: 'Light Appearance',
+        keywords: 'light day mode',
         run: () => setGlobalAppearance('light', undefined),
       },
     ];
@@ -595,13 +849,12 @@ export function App() {
     for (const s of SAMPLE_DATASETS) {
       base.push({
         id: `sample-${s.id}`,
-        group: 'Scenario',
-        label: `Load Scenario: ${s.label}`,
-        hint: s.badge,
-        keywords: `demo sample ${s.label} ${s.description}`,
+        group: 'Fixture',
+        label: `Load Offline Fixture: ${s.label}`,
+        keywords: `fixture benchmark ${s.label}`,
         run: () => {
           handleSelectSample(s.id);
-          setWorkspaceTab('overview');
+          navigate('overview');
         },
       });
     }
@@ -610,21 +863,23 @@ export function App() {
       base.push({
         id: `palette-${p.id}`,
         group: 'Palette',
-        label: `Apply Palette: ${p.name}`,
-        hint: p.subtitle,
-        keywords: `theme color palette ${p.name} ${p.subtitle}`,
+        label: `Palette: ${p.name}`,
+        keywords: `theme color ${p.name}`,
         run: () => setGlobalAppearance(undefined, p.id),
       });
     }
 
     return base;
-  }, [report.summary.totalThreats, report.summary.urgentCount, report.summary.recommendedBans, viewMode]);
+  }, [
+    report.summary.totalThreats,
+    report.summary.recommendedBans,
+    navigate,
+  ]);
 
-  const topAttacker = useMemo(
-    () => report.ipSummaries.find((s) => !s.allowlisted && s.threatCount > 0) ?? null,
-    [report.ipSummaries]
-  );
-
+  const liveConnected =
+    agentBaseUrl !== null || customStreamStatus !== null || watchingFileName !== null;
+  const isStandby = report.summary.totalLines === 0 && !liveConnected;
+  const topLead = report.narrative[0];
   const heroTitleId = 'hero-verdict-heading';
 
   return (
@@ -638,92 +893,93 @@ export function App() {
       </div>
 
       <HeaderBar
-        workspaceTab={workspaceTab}
-        onWorkspaceTabChange={setWorkspaceTab}
+        activeRoute={activeRoute}
+        onNavigate={navigate}
         threatCount={report.summary.totalThreats}
         banCount={report.summary.recommendedBans}
-        viewMode={viewMode}
-        onViewModeChange={setViewMode}
         customParamCount={customParamCount}
-        onOpenParams={() => setParamsOpen(true)}
+        liveConnected={liveConnected}
         onOpenCommandPalette={() => setCommandOpen(true)}
-        onStartTour={() => setTourStep(0)}
         onDownloadMarkdown={handleDownloadMarkdown}
         onDownloadSarif={handleDownloadSarif}
+        onDownloadStix={handleDownloadStix}
         onDownloadRedacted={handleDownloadRedacted}
         onDownloadReport={handleDownloadReport}
         onPrintPdf={() => window.print()}
       />
 
-      <main id="main-content" className="app-main" tabIndex={-1}>
-        {workspaceTab === 'overview' && (
-          <>
-            <section
-              className={`panel hero-verdict hero-verdict--${report.summary.verdict}`}
-              aria-labelledby={heroTitleId}
-            >
-              <div className="hero-verdict-copy">
-                <div className="hero-verdict-eyebrow">
+      <main ref={mainRef} id="main-content" className="apple-stage" tabIndex={-1}>
+        {activeRoute === 'overview' && (
+          <div className="app-main apple-flow">
+            <section className="apple-hero" aria-labelledby={heroTitleId}>
+              <p className="apple-eyebrow">
+                {isStandby ? (
+                  <span className="scope-tag">Standby &middot; Zero Telemetry Loaded</span>
+                ) : (
                   <span className={`verdict-pill verdict-${report.summary.verdict}`}>
+                    {liveConnected ? 'Live Stream · ' : ''}
                     {report.summary.verdict.replace('_', ' ')}
                   </span>
-                  <span className="tabular hero-verdict-meta">
-                    {sourceLabel} &middot; {report.summary.parsedLines.toLocaleString()} parsed lines
-                    {report.summary.sourceFiles.length > 1
-                      ? ` across ${report.summary.sourceFiles.length} files`
-                      : ''}
-                  </span>
-                </div>
-                <h2 id={heroTitleId} className="hero-verdict-title">
-                  {VERDICT_HEADLINE[report.summary.verdict]}
-                </h2>
-                <p className="hero-verdict-sub">
-                  {report.summary.totalThreats === 0
-                    ? 'No malicious patterns or burst anomalies crossed your detection thresholds. Save a clean baseline or switch formats anytime.'
-                    : `${report.summary.totalThreats.toLocaleString()} total findings (${report.summary.urgentCount.toLocaleString()} urgent, ${report.summary.recommendedBans} auto-ban candidates)${
-                        topAttacker
-                          ? `. Highest risk source is ${topAttacker.ip} (score ${topAttacker.riskScore}).`
-                          : '.'
-                      }`}
-                </p>
-              </div>
-
-              <div className="hero-verdict-actions no-print">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => {
-                    setUrgentOnly(report.summary.urgentCount > 0);
-                    setWorkspaceTab('investigate');
-                  }}
-                >
-                  {report.summary.urgentCount > 0
-                    ? `Review ${report.summary.urgentCount} Urgent Findings`
-                    : `Explore Findings (${report.summary.totalThreats})`}
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => setWorkspaceTab('respond')}
-                >
-                  Firewall &amp; Exports ({report.summary.recommendedBans})
-                </button>
-                {report.unparsedSamples.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setMapperOpen(true)}
-                  >
-                    Visual Format Mapper
-                  </button>
                 )}
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => void handleSaveHistory()}
-                >
-                  Save Snapshot
-                </button>
+              </p>
+              <h2 id={heroTitleId} className="apple-hero-title">
+                {isStandby ? 'Ready for telemetry.' : VERDICT_HEADLINE[report.summary.verdict]}
+              </h2>
+              <p className="apple-hero-sub">
+                {isStandby
+                  ? 'Connect a live system collector, stream a local log file, or drop server logs to correlate in real time.'
+                  : report.summary.totalThreats === 0
+                    ? `${report.summary.parsedLines.toLocaleString()} real lines correlated with zero active alerts.`
+                    : `${report.summary.totalThreats.toLocaleString()} threats found (${report.summary.urgentCount.toLocaleString()} urgent) across ${report.summary.parsedLines.toLocaleString()} parsed lines.`}
+              </p>
+              <div className="apple-hero-actions no-print">
+                {isStandby ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn apple-pill-primary"
+                      onClick={() => navigate('live')}
+                    >
+                      Open Live Monitor
+                    </button>
+                    <button
+                      type="button"
+                      className="btn apple-link-action"
+                      onClick={() => navigate('rules')}
+                    >
+                      Configure Engine &rsaquo;
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="btn apple-pill-primary"
+                      onClick={() => {
+                        setUrgentOnly(report.summary.urgentCount > 0);
+                        navigate('threats');
+                      }}
+                    >
+                      {report.summary.urgentCount > 0
+                        ? `See ${report.summary.urgentCount} Urgent Threats`
+                        : `Inspect ${report.summary.totalThreats} Findings`}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn apple-link-action"
+                      onClick={() => navigate('intel')}
+                    >
+                      IP &amp; OSINT Intel &rsaquo;
+                    </button>
+                    <button
+                      type="button"
+                      className="btn apple-link-action"
+                      onClick={() => navigate('firewall')}
+                    >
+                      Firewall ({report.summary.recommendedBans}) &rsaquo;
+                    </button>
+                  </>
+                )}
               </div>
             </section>
 
@@ -735,15 +991,16 @@ export function App() {
               isDragging={isDragging}
               streamProgress={streamProgress}
               watchingFileName={watchingFileName}
+              liveConnected={liveConnected}
               warnings={report.warnings}
               onSelectSample={handleSelectSample}
-              onRunBenchmark={handleRunStressBenchmark}
               onRawChange={(text) => {
                 stopLiveWatch();
+                disconnectRemoteStreams();
                 setActiveSampleId('custom-paste');
-                setSourceLabel('Custom Pasted Log');
+                setSourceLabel('Pasted Text');
                 clearInvestigationFilters();
-                setSources([{ name: 'pasted.log', content: text }]);
+                setSources(text.trim() ? [{ name: 'pasted.log', content: text }] : []);
               }}
               onFilesSelected={(files) => {
                 stopLiveWatch();
@@ -751,45 +1008,40 @@ export function App() {
               }}
               onStartLiveWatch={() => void startLiveWatch()}
               onStopLiveWatch={stopLiveWatch}
+              onOpenLiveMonitor={() => navigate('live')}
               onDragState={setIsDragging}
-              onOpenParams={() => setParamsOpen(true)}
               onStatusAnnounce={setStatusMessage}
             />
 
             <SummaryMetrics
               summary={report.summary}
               analyzing={analyzing}
+              liveConnected={liveConnected}
+              liveEps={agentBaseUrl !== null ? rateStats.epsCurrent : null}
               activeSeverity={severityFilter}
               onSelectSeverity={(sev) => {
                 setUrgentOnly(false);
                 setSeverityFilter(sev);
                 if (sev !== 'all') {
-                  setWorkspaceTab('investigate');
-                  setStatusMessage(`Filtered Investigate view to ${sev} severity.`);
-                } else {
-                  setStatusMessage('Showing all threat severities.');
+                  navigate('threats');
                 }
               }}
             />
 
-            <IncidentNarrative
-              narrative={report.narrative}
-              currentSummary={report.summary}
-              sourceKey={`${activeSampleId}-${sourceLabel}`}
-              snapshot={snapshot}
-              onSaveSnapshot={() => {
-                setSnapshot({
-                  label: sourceLabel,
-                  summary: report.summary,
-                  savedAt: new Date().toLocaleTimeString(),
-                });
-                setStatusMessage('Saved baseline snapshot for comparison.');
-              }}
-              onClearSnapshot={() => {
-                setSnapshot(null);
-                setStatusMessage('Cleared baseline snapshot.');
-              }}
-            />
+            {report.summary.totalThreats > 0 && topLead && (
+              <div className="apple-next-strip no-print" role="region" aria-label="Recommended next step">
+                <div>
+                  <strong>Next:</strong> {topLead.action}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void handleSaveHistory()}
+                >
+                  Save Snapshot
+                </button>
+              </div>
+            )}
 
             <div className="analytics-grid">
               <TimelineChart
@@ -799,10 +1051,7 @@ export function App() {
                   setSelectedBucket(b);
                   setUrgentOnly(false);
                   if (b) {
-                    setWorkspaceTab('investigate');
-                    setStatusMessage(`Filtered Investigate view to ${b.label} UTC.`);
-                  } else {
-                    setStatusMessage('Cleared time window filter.');
+                    navigate('threats');
                   }
                 }}
               />
@@ -814,75 +1063,72 @@ export function App() {
                   setIpFilter(ip);
                   setUrgentOnly(false);
                   if (ip) {
-                    setWorkspaceTab('investigate');
-                    setStatusMessage(`Filtered Investigate view to source IP ${ip}.`);
+                    navigate('threats');
                   }
                 }}
                 onOpenDossier={(summary) => setDossierIp(summary)}
                 onToggleAllowlist={handleToggleAllowlist}
               />
             </div>
-          </>
+          </div>
         )}
 
-        {workspaceTab === 'investigate' && (
-          <>
+        {activeRoute === 'live' && (
+          <LiveMonitorPage
+            agentConnected={agentBaseUrl !== null}
+            agentUrlLabel={agentBaseUrl || window.location.origin}
+            customStreamStatus={customStreamStatus}
+            streamPaused={streamPaused}
+            watchingFileName={watchingFileName}
+            rateStats={rateStats}
+            recentEntries={recentEntries}
+            telemetry={telemetry}
+            ipSummaries={report.ipSummaries}
+            onConnectAgent={connectHostAgent}
+            onDisconnectStreams={disconnectRemoteStreams}
+            onTogglePause={() => setStreamPaused((v) => !v)}
+            onClearStream={handleClearAllStreams}
+            onStartLiveFileWatch={() => void startLiveWatch()}
+            onConnectCustomStream={connectCustomStream}
+            onIngestLiveLines={handleIngestLiveLines}
+            onInspectIp={(ip) => {
+              handleInspectIpDossier(ip);
+            }}
+          />
+        )}
+
+        {activeRoute === 'threats' && (
+          <div className="app-main apple-flow">
             {(urgentOnly ||
               Boolean(ipFilter) ||
               severityFilter !== 'all' ||
               Boolean(selectedBucket) ||
               config.suppressedPaths.length > 0 ||
               config.suppressedRuleIds.length > 0) && (
-              <div className="focus-banner no-print" role="region" aria-label="Active workspace filters">
+              <div className="focus-banner no-print" role="region" aria-label="Active filters">
                 <div className="sample-strip">
-                  <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>Active Scope:</span>
-                  {urgentOnly && <span className="sev-pill sev-critical">Urgent Hits Only</span>}
+                  {urgentOnly && <span className="sev-pill sev-critical">Urgent</span>}
                   {severityFilter !== 'all' && (
-                    <span className={`sev-pill sev-${severityFilter}`}>
-                      Severity: {severityFilter}
-                    </span>
+                    <span className={`sev-pill sev-${severityFilter}`}>{severityFilter}</span>
                   )}
-                  {ipFilter && <span className="scope-tag mono">IP: {ipFilter}</span>}
+                  {ipFilter && <span className="scope-tag mono">{ipFilter}</span>}
                   {selectedBucket && (
-                    <span className="scope-tag tabular">Window: {selectedBucket.label} UTC</span>
-                  )}
-                  {config.suppressedPaths.length > 0 && (
-                    <span className="allowlist-tag">
-                      {config.suppressedPaths.length} Muted Path(s)
-                    </span>
-                  )}
-                  {config.suppressedRuleIds.length > 0 && (
-                    <span className="allowlist-tag">
-                      {config.suppressedRuleIds.length} Muted Rule(s)
-                    </span>
+                    <span className="scope-tag tabular">{selectedBucket.label} UTC</span>
                   )}
                 </div>
-                <div className="header-actions">
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => {
-                      clearInvestigationFilters();
-                      setStatusMessage('Cleared Investigate view filters.');
-                    }}
-                  >
-                    Show All Findings
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost"
-                    onClick={() => setWorkspaceTab('overview')}
-                  >
-                    &larr; Overview
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={clearInvestigationFilters}
+                >
+                  Clear Filters
+                </button>
               </div>
             )}
 
             <FindingsTable
               findings={report.findings}
               truncatedFindings={report.summary.truncatedFindings}
-              viewMode={viewMode}
               activeBucket={selectedBucket}
               onClearBucket={() => setSelectedBucket(null)}
               malformedLines={report.summary.malformedLines}
@@ -898,14 +1144,39 @@ export function App() {
               onSuppressPath={handleSuppressPath}
               onSuppressRule={handleSuppressRule}
               onInspectIpDossier={handleInspectIpDossier}
-              onOpenFormatMapper={() => setMapperOpen(true)}
+              onDecodePayload={(payload) => {
+                setDecoderPayload(payload);
+                setStatusMessage('Loaded payload into Forensics Decoder below.');
+              }}
+              onOpenFormatMapper={() => navigate('rules')}
               onStatusAnnounce={setStatusMessage}
             />
-          </>
+
+            <PayloadWorkbench
+              inputText={decoderPayload}
+              onChangeInput={setDecoderPayload}
+            />
+          </div>
         )}
 
-        {workspaceTab === 'respond' && (
-          <div className="respond-stack">
+        {activeRoute === 'intel' && (
+          <IntelPage
+            report={report}
+            sources={sources}
+            agentBaseUrl={agentBaseUrl}
+            onToggleAllowlist={handleToggleAllowlist}
+            onJumpToIpThreats={(ip) => {
+              setIpFilter(ip);
+              setUrgentOnly(false);
+              navigate('threats');
+            }}
+            onDownloadStix={handleDownloadStix}
+            onStatusAnnounce={setStatusMessage}
+          />
+        )}
+
+        {activeRoute === 'firewall' && (
+          <div className="app-main apple-flow">
             <MitigationPanel
               ipSummaries={report.ipSummaries}
               allowlistIps={config.allowlistIps}
@@ -923,6 +1194,7 @@ export function App() {
               onClearHistory={() => void handleClearHistory()}
               onDownloadMarkdown={handleDownloadMarkdown}
               onDownloadSarif={handleDownloadSarif}
+              onDownloadStix={handleDownloadStix}
               onDownloadRedacted={handleDownloadRedacted}
               onDownloadJson={handleDownloadReport}
               onPrintPdf={() => window.print()}
@@ -930,50 +1202,53 @@ export function App() {
             />
           </div>
         )}
+
+        {activeRoute === 'rules' && (
+          <RulesPage
+            config={config}
+            sources={sources}
+            unparsedSample={report.unparsedSamples[0] ?? null}
+            currentThreats={report.summary.totalThreats}
+            currentBans={report.summary.recommendedBans}
+            onApplyConfig={(next) => {
+              setConfig(next);
+            }}
+            onCopyShareLink={(cfg) => void handleCopyShareLink(cfg)}
+            onStatusAnnounce={setStatusMessage}
+          />
+        )}
       </main>
 
-      <footer className="app-footer">
-        <span>
-          <strong>LogSentinel</strong> &mdash; Offline Web Worker + Node CLI Mini-SIEM. Zero telemetry, zero external uploads.
-        </span>
-        <span className="mono">
-          Nginx &middot; Cloudflare &middot; AWS ALB &middot; Caddy &middot; OpenSSH &middot; UFW &middot; journald &middot; JSONL
-        </span>
+      <footer className="apple-footer no-print">
+        <div className="apple-footer-inner">
+          <span>
+            LogSentinel &mdash; Real-time client &amp; local-agent threat analysis. Zero third-party uploads.
+          </span>
+          <div className="apple-footer-links">
+            <a
+              href="https://github.com/caffeineinhaler/LogSentinel"
+              target="_blank"
+              rel="noreferrer"
+            >
+              GitHub
+            </a>
+            <span>&middot;</span>
+            <button type="button" onClick={() => navigate('rules')}>
+              Detection Rules
+            </button>
+            <span>&middot;</span>
+            <button type="button" onClick={() => setCommandOpen(true)}>
+              Quick Search
+            </button>
+          </div>
+        </div>
       </footer>
-
-      <ParametersDialog
-        open={paramsOpen}
-        config={config}
-        sources={sources}
-        currentThreats={report.summary.totalThreats}
-        currentBans={report.summary.recommendedBans}
-        onClose={() => setParamsOpen(false)}
-        onApply={(next) => {
-          setConfig(next);
-          setStatusMessage('Applied updated detection parameters.');
-        }}
-        onCopyShareLink={(cfg) => void handleCopyShareLink(cfg)}
-      />
-
-      <FormatMapperDialog
-        open={mapperOpen}
-        sampleLine={report.unparsedSamples[0] ?? null}
-        existingMapping={config.customMapping}
-        onClose={() => setMapperOpen(false)}
-        onApply={handleApplyCustomMapping}
-      />
 
       <IpDossierDialog
         ipSummary={dossierIp}
         allFindings={report.findings}
         onClose={() => setDossierIp(null)}
         onToggleAllowlist={handleToggleAllowlist}
-      />
-
-      <TourOverlay
-        stepIndex={tourStep}
-        onStepChange={setTourStep}
-        onEnsureTab={setWorkspaceTab}
       />
 
       <CommandPalette

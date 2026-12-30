@@ -24,10 +24,10 @@ export interface PaletteMeta {
 export const OPEN_SOURCE_PALETTES: PaletteMeta[] = [
   {
     id: 'cupertino',
-    name: 'Cupertino',
+    name: 'Apple Light/Dark',
     subtitle: 'Clean neutral default',
-    lightSwatches: ['#f5f5f7', '#ffffff', '#0066cc'],
-    darkSwatches: ['#0b0c10', '#15171e', '#4da3ff'],
+    lightSwatches: ['#ffffff', '#f5f5f7', '#0071e3'],
+    darkSwatches: ['#000000', '#161617', '#2997ff'],
   },
   {
     id: 'github',

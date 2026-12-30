@@ -1,41 +1,37 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { DownloadIcon, ShieldIcon, SlidersIcon } from './Icons.tsx';
+import { useEffect, useId, useRef, useState, type MouseEvent } from 'react';
+import { APP_ROUTES, hrefForRoute, type AppRoute } from '../router.ts';
+import { DownloadIcon, ShieldIcon } from './Icons.tsx';
 import { ThemeToggle } from './ThemeToggle.tsx';
 
-export type ViewMode = 'guided' | 'soc';
 export type WorkspaceTab = 'overview' | 'investigate' | 'respond';
 
 interface HeaderBarProps {
-  workspaceTab: WorkspaceTab;
-  onWorkspaceTabChange: (tab: WorkspaceTab) => void;
+  activeRoute: AppRoute;
+  onNavigate: (route: AppRoute) => void;
   threatCount: number;
   banCount: number;
-  viewMode: ViewMode;
-  onViewModeChange: (mode: ViewMode) => void;
   customParamCount: number;
-  onOpenParams: () => void;
+  liveConnected: boolean;
   onOpenCommandPalette?: () => void;
-  onStartTour: () => void;
   onDownloadMarkdown: () => void;
   onDownloadSarif: () => void;
+  onDownloadStix: () => void;
   onDownloadRedacted: () => void;
   onDownloadReport: () => void;
   onPrintPdf: () => void;
 }
 
 export function HeaderBar({
-  workspaceTab,
-  onWorkspaceTabChange,
+  activeRoute,
+  onNavigate,
   threatCount,
   banCount,
-  viewMode,
-  onViewModeChange,
   customParamCount,
-  onOpenParams,
+  liveConnected,
   onOpenCommandPalette,
-  onStartTour,
   onDownloadMarkdown,
   onDownloadSarif,
+  onDownloadStix,
   onDownloadRedacted,
   onDownloadReport,
   onPrintPdf,
@@ -66,110 +62,83 @@ export function HeaderBar({
     };
   }, [exportOpen]);
 
+  const handleLinkClick = (e: MouseEvent<HTMLAnchorElement>, route: AppRoute) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    onNavigate(route);
+  };
+
   return (
     <header className="app-header">
       <div className="app-header-inner">
         <div className="brand-nav-group">
-          <div className="brand">
+          <a
+            href={hrefForRoute('overview')}
+            className="brand brand-link"
+            onClick={(e) => handleLinkClick(e, 'overview')}
+          >
             <div className="brand-mark">
               <ShieldIcon />
             </div>
             <div className="brand-text">
               <h1>LogSentinel</h1>
-              <p>Security Log Studio</p>
             </div>
-          </div>
+          </a>
 
-          <nav className="workspace-nav no-print" aria-label="Workspace views">
-            <button
-              type="button"
-              className="workspace-link"
-              aria-current={workspaceTab === 'overview' ? 'page' : undefined}
-              onClick={() => onWorkspaceTabChange('overview')}
-            >
-              Overview
-            </button>
-            <button
-              type="button"
-              className="workspace-link"
-              aria-current={workspaceTab === 'investigate' ? 'page' : undefined}
-              onClick={() => onWorkspaceTabChange('investigate')}
-            >
-              <span>Investigate</span>
-              {threatCount > 0 && <span className="nav-count tabular">{threatCount}</span>}
-            </button>
-            <button
-              type="button"
-              className="workspace-link"
-              aria-current={workspaceTab === 'respond' ? 'page' : undefined}
-              onClick={() => onWorkspaceTabChange('respond')}
-            >
-              <span>Respond &amp; History</span>
-              {banCount > 0 && <span className="nav-count tabular">{banCount}</span>}
-            </button>
+          <nav className="workspace-nav no-print" aria-label="Primary pages">
+            {APP_ROUTES.map((route) => {
+              const isCurrent = activeRoute === route.id;
+              return (
+                <a
+                  key={route.id}
+                  href={hrefForRoute(route.id)}
+                  className="workspace-link"
+                  aria-current={isCurrent ? 'page' : undefined}
+                  onClick={(e) => handleLinkClick(e, route.id)}
+                >
+                  {route.id === 'live' && liveConnected && (
+                    <span className="live-dot" aria-label="Live stream connected" />
+                  )}
+                  <span>{route.label}</span>
+                  {route.id === 'threats' && threatCount > 0 && (
+                    <span className="nav-count tabular">{threatCount}</span>
+                  )}
+                  {route.id === 'firewall' && banCount > 0 && (
+                    <span className="nav-count tabular">{banCount}</span>
+                  )}
+                  {route.id === 'rules' && customParamCount > 0 && (
+                    <span className="nav-count tabular">{customParamCount}</span>
+                  )}
+                </a>
+              );
+            })}
           </nav>
         </div>
 
         <div className="header-actions no-print">
-          <div className="segmented-control" role="group" aria-label="Explanation detail level">
-            <button
-              type="button"
-              className="segmented-btn"
-              aria-pressed={viewMode === 'guided'}
-              onClick={() => onViewModeChange('guided')}
-            >
-              Guided View
-            </button>
-            <button
-              type="button"
-              className="segmented-btn"
-              aria-pressed={viewMode === 'soc'}
-              onClick={() => onViewModeChange('soc')}
-            >
-              SOC Technical
-            </button>
-          </div>
-
-          <button type="button" className="btn btn-sm" onClick={onStartTour}>
-            Take 30s Tour
-          </button>
-
           {onOpenCommandPalette && (
             <button
               type="button"
-              className="btn btn-sm mono"
-              aria-label="Open quick command palette (Ctrl+K or Cmd+K)"
-              title="Quick Command Palette (Cmd+K / Ctrl+K)"
+              className="btn btn-sm btn-ghost mono"
+              aria-label="Search commands (Ctrl+K or Cmd+K)"
+              title="Quick Search (Cmd+K / Ctrl+K)"
               onClick={onOpenCommandPalette}
             >
               &#8984;K
             </button>
           )}
 
-          <button type="button" className="btn btn-sm" onClick={onOpenParams}>
-            <SlidersIcon />
-            <span>Parameters</span>
-            {customParamCount > 0 && (
-              <span className="badge-dot" aria-label={`${customParamCount} customized settings`}>
-                {customParamCount}
-              </span>
-            )}
-          </button>
-
           <div ref={exportWrapRef} className="dropdown-wrap">
             <button
               ref={exportBtnRef}
               type="button"
-              className="btn btn-sm"
+              className="btn btn-sm btn-ghost"
               aria-expanded={exportOpen}
               aria-controls={exportMenuId}
               onClick={() => setExportOpen((v) => !v)}
             >
               <DownloadIcon />
               <span>Export</span>
-              <span aria-hidden="true" style={{ fontSize: '0.7em' }}>
-                &#9662;
-              </span>
             </button>
 
             {exportOpen && (
@@ -183,22 +152,11 @@ export function HeaderBar({
                   className="dropdown-item"
                   onClick={() => {
                     setExportOpen(false);
-                    onDownloadMarkdown();
+                    onDownloadStix();
                   }}
                 >
-                  <strong>Markdown Incident Brief (.md)</strong>
-                  <span>Human-readable summary + firewall rules</span>
-                </button>
-                <button
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setExportOpen(false);
-                    onPrintPdf();
-                  }}
-                >
-                  <strong>Print / Save as PDF</strong>
-                  <span>Clean report layout without UI clutter</span>
+                  <strong>STIX 2.1 IOC Bundle (.stix.json)</strong>
+                  <span>Threat indicators &amp; MITRE relationships</span>
                 </button>
                 <button
                   type="button"
@@ -208,8 +166,19 @@ export function HeaderBar({
                     onDownloadSarif();
                   }}
                 >
-                  <strong>SARIF v2.1 Security Report (.sarif)</strong>
-                  <span>Standard GitHub / SIEM scan format</span>
+                  <strong>SARIF Report (.sarif)</strong>
+                  <span>GitHub Security &amp; SIEM format</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setExportOpen(false);
+                    onDownloadMarkdown();
+                  }}
+                >
+                  <strong>Markdown Report (.md)</strong>
+                  <span>Executive brief and firewall rules</span>
                 </button>
                 <button
                   type="button"
@@ -219,8 +188,8 @@ export function HeaderBar({
                     onDownloadRedacted();
                   }}
                 >
-                  <strong>Redacted Safe Log (.log)</strong>
-                  <span>Anonymizes public IPs &amp; secret tokens</span>
+                  <strong>Redacted Logs (.log)</strong>
+                  <span>Strips public IPs &amp; secrets</span>
                 </button>
                 <button
                   type="button"
@@ -230,8 +199,19 @@ export function HeaderBar({
                     onDownloadReport();
                   }}
                 >
-                  <strong>Full Raw JSON Report (.json)</strong>
-                  <span>Complete structured findings &amp; metrics</span>
+                  <strong>Full Report (.json)</strong>
+                  <span>Complete telemetry snapshot</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setExportOpen(false);
+                    onPrintPdf();
+                  }}
+                >
+                  <strong>Save as PDF</strong>
+                  <span>Print-ready assessment brief</span>
                 </button>
               </div>
             )}

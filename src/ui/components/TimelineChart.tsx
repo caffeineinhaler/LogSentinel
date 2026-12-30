@@ -49,9 +49,9 @@ export function TimelineChart({
     >
       <div className="panel-header">
         <div>
-          <h2 id={titleId}>3. Attack &amp; Traffic Timeline</h2>
+          <h2 id={titleId}>Activity Timeline</h2>
           <p className="panel-subtitle">
-            Click or activate any time bar to filter the Findings table to that window.
+            Click a spike to filter threats by time.
           </p>
         </div>
 
@@ -72,7 +72,7 @@ export function TimelineChart({
               aria-expanded={showTable}
               onClick={() => setShowTable((v) => !v)}
             >
-              {showTable ? 'View Chart' : 'View Data Table'}
+              {showTable ? 'Chart' : 'Table'}
             </button>
           )}
         </div>
@@ -80,7 +80,7 @@ export function TimelineChart({
 
       {timeline.length === 0 ? (
         <p className="panel-subtitle">
-          No timestamped events found to chart. Ensure log lines contain standard Nginx, syslog, or ISO timestamps.
+          No timestamps found in these logs.
         </p>
       ) : showTable ? (
         <div
@@ -89,7 +89,7 @@ export function TimelineChart({
           aria-label="Timeline bucket counts"
           className="table-wrapper"
         >
-          <table className="findings-table">
+          <table className="history-table">
             <caption className="visually-hidden">
               Threat counts per time bucket
             </caption>

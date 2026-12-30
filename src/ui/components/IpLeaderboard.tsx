@@ -28,9 +28,9 @@ export function IpLeaderboard({
     <aside className="panel isolated-section" aria-labelledby={titleId}>
       <div className="panel-header">
         <div>
-          <h2 id={titleId}>Source IP Risk Leaderboard</h2>
+          <h2 id={titleId}>Flagged IPs</h2>
           <p className="panel-subtitle">
-            Auto-ban export applies when risk score &ge; <span className="tabular">{autoBanScore}</span>
+            Block score &ge; <span className="tabular">{autoBanScore}</span>
           </p>
         </div>
         {selectedIp && (
@@ -39,15 +39,13 @@ export function IpLeaderboard({
             className="btn btn-sm"
             onClick={() => onSelectIp('')}
           >
-            Clear IP Filter
+            Clear
           </button>
         )}
       </div>
 
       {flaggedOrNotable.length === 0 ? (
-        <p className="panel-subtitle">
-          No flagged IP addresses detected under the current thresholds.
-        </p>
+        <p className="panel-subtitle">No suspicious IP addresses found.</p>
       ) : (
         <ul className="ip-list">
           {flaggedOrNotable.slice(0, 25).map((item) => {
@@ -102,14 +100,14 @@ export function IpLeaderboard({
                       className="btn btn-sm btn-ghost no-print"
                       onClick={() => onOpenDossier(item)}
                     >
-                      Kill-Chain
+                      Timeline
                     </button>
                     <button
                       type="button"
                       className="btn btn-sm btn-ghost no-print"
                       onClick={() => onToggleAllowlist(item.ip)}
                     >
-                      {item.allowlisted ? 'Unallowlist' : 'Allowlist'}
+                      {item.allowlisted ? 'Unblock' : 'Trust'}
                     </button>
                   </div>
                 </div>

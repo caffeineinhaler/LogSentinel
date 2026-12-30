@@ -13,6 +13,7 @@ interface ExportHistoryPanelProps {
   onClearHistory: () => void;
   onDownloadMarkdown: () => void;
   onDownloadSarif: () => void;
+  onDownloadStix?: () => void;
   onDownloadRedacted: () => void;
   onDownloadJson: () => void;
   onPrintPdf: () => void;
@@ -28,6 +29,7 @@ export function ExportHistoryPanel({
   onClearHistory,
   onDownloadMarkdown,
   onDownloadSarif,
+  onDownloadStix,
   onDownloadRedacted,
   onDownloadJson,
   onPrintPdf,
@@ -86,18 +88,16 @@ export function ExportHistoryPanel({
       <section className="panel isolated-section" aria-labelledby={historyHeadingId}>
         <div className="panel-header">
           <div>
-            <h2 id={historyHeadingId}>Local Incident History &amp; Trends</h2>
-            <p className="panel-subtitle">
-              Saved privately in your browser&apos;s IndexedDB to track threat trends across runs.
-            </p>
+            <h2 id={historyHeadingId}>Saved Scans</h2>
+            <p className="panel-subtitle">Compare runs locally in your browser.</p>
           </div>
           <div className="header-actions no-print">
             <button type="button" className="btn btn-sm btn-primary" onClick={onSaveHistory}>
-              Save Current Run
+              Save Run
             </button>
             {history.length > 0 && (
               <button type="button" className="btn btn-sm btn-ghost" onClick={onClearHistory}>
-                Clear All
+                Clear
               </button>
             )}
           </div>
@@ -105,8 +105,7 @@ export function ExportHistoryPanel({
 
         {history.length === 0 ? (
           <p className="panel-subtitle">
-            No saved runs yet. Click <strong>Save Current Run</strong> to keep a local baseline for
-            comparing future log uploads.
+            Click <strong>Save Run</strong> to store a baseline.
           </p>
         ) : (
           <div className="table-wrapper" style={{ maxBlockSize: '300px' }}>
@@ -216,14 +215,18 @@ export function ExportHistoryPanel({
       <section className="panel isolated-section" aria-labelledby={exportHeadingId}>
         <div className="panel-header">
           <div>
-            <h2 id={exportHeadingId}>Reports, Privacy &amp; Integrations</h2>
-            <p className="panel-subtitle">
-              Download executive briefs, industry SARIF reports, or anonymized safe logs.
-            </p>
+            <h2 id={exportHeadingId}>Export Reports</h2>
+            <p className="panel-subtitle">Shareable summaries and privacy-safe logs.</p>
           </div>
         </div>
 
         <div className="export-grid">
+          {onDownloadStix && (
+            <button type="button" className="btn" onClick={onDownloadStix}>
+              <DownloadIcon />
+              <span>STIX 2.1 IOCs (.stix.json)</span>
+            </button>
+          )}
           <button type="button" className="btn" onClick={onDownloadMarkdown}>
             <DownloadIcon />
             <span>Markdown Brief (.md)</span>

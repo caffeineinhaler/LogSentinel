@@ -1,4 +1,4 @@
-const CACHE_NAME = 'logsentinel-shell-v2';
+const CACHE_NAME = 'logsentinel-shell-v3';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -23,6 +23,8 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  // Never intercept or cache live telemetry / SSE / agent API endpoints
+  if (url.pathname.includes('/api/')) return;
 
   event.respondWith(
     caches.match(req).then((cached) => {
