@@ -1,9 +1,9 @@
-import { analyzeLogs } from '../engine/analyzer.ts';
-import type { AnalysisConfig, AnalysisReport } from '../engine/types.ts';
+import { analyzeLogSources } from '../engine/analyzer.ts';
+import type { AnalysisConfig, AnalysisReport, LogSourceInput } from '../engine/types.ts';
 
 export interface WorkerRequest {
   id: number;
-  rawText: string;
+  sources: LogSourceInput[];
   config: Partial<AnalysisConfig>;
 }
 
@@ -12,9 +12,9 @@ export type WorkerResponse =
   | { id: number; ok: false; error: string };
 
 self.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
-  const { id, rawText, config } = event.data;
+  const { id, sources, config } = event.data;
   try {
-    const report = analyzeLogs(rawText, config);
+    const report = analyzeLogSources(sources, config);
     const response: WorkerResponse = { id, ok: true, report };
     self.postMessage(response);
   } catch (err) {

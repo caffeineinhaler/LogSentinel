@@ -1,6 +1,7 @@
 import { ALL_CATEGORIES, classifyIpScope, isIpAllowed, normalizeConfig } from './config.ts';
-import { correlateEvents } from './correlate.ts';
-import { parseLogs } from './parser.ts';
+import { correlateEvents, detectCrossServicePivots } from './correlate.ts';
+import { classifyIpIntelligence } from './ipIntel.ts';
+import { parseLogSources } from './parser.ts';
 import { evaluateEventRules } from './rules.ts';
 import type {
   AnalysisConfig,
@@ -8,6 +9,7 @@ import type {
   Finding,
   IpSummary,
   LogEvent,
+  LogSourceInput,
   NarrativePoint,
   Severity,
   ThreatCategory,
@@ -106,6 +108,7 @@ function buildIpSummaries(
     riskScore: number;
     maxSeverity: Severity;
     categories: Set<ThreatCategory>;
+    sourceFiles: Set<string>;
     firstMs: number | null;
     lastMs: number | null;
     firstIso: string;
@@ -127,6 +130,7 @@ function buildIpSummaries(
         riskScore: 0,
         maxSeverity: 'low',
         categories: new Set(),
+        sourceFiles: new Set(),
         firstMs: ev.timestampMs,
         lastMs: ev.timestampMs,
         firstIso: ev.timestampIso,
@@ -137,6 +141,7 @@ function buildIpSummaries(
     }
 
     state.totalEvents++;
+    if (ev.sourceFile) state.sourceFiles.add(ev.sourceFile);
     if (ev.timestampMs !== null) {
       if (state.firstMs === null || ev.timestampMs < state.firstMs) {
         state.firstMs = ev.timestampMs;
@@ -171,11 +176,13 @@ function buildIpSummaries(
     summaries.push({
       ip: st.ip,
       ipScope: classifyIpScope(st.ip),
+      ipIntel: classifyIpIntelligence(st.ip).label,
       totalEvents: st.totalEvents,
       threatCount: st.threatCount,
       riskScore: cappedScore,
       maxSeverity: st.maxSeverity,
       categories: Array.from(st.categories),
+      sourceFiles: Array.from(st.sourceFiles),
       firstSeenIso: st.firstIso,
       lastSeenIso: st.lastIso,
       allowlisted: st.allowlisted,
@@ -242,6 +249,26 @@ function buildIncidentNarrative(
     }
   }
 
+  const pivot = activeFindings.find((f) => f.category === 'cross_service_pivot');
+  if (pivot) {
+    points.push({
+      severity: 'critical',
+      title: `Cross-Service Attack Campaign (${pivot.sourceIp})`,
+      detail: pivot.plainSummary,
+      action: pivot.remediation,
+    });
+  }
+
+  const secretLeaks = activeFindings.filter((f) => f.category === 'secret_leak');
+  if (secretLeaks.length > 0) {
+    points.push({
+      severity: 'high',
+      title: `${secretLeaks.length} Secret / Token Leak${secretLeaks.length > 1 ? 's' : ''} Logged`,
+      detail: secretLeaks[0].plainSummary,
+      action: secretLeaks[0].remediation,
+    });
+  }
+
   const backendHits = activeFindings.filter(
     (f) => f.impactTag === 'potential_hit' || f.impactTag === 'server_error'
   );
@@ -286,7 +313,7 @@ function buildIncidentNarrative(
       detail: `${reconOrBlocked.length} automated probes and blocked payloads were logged across ${ipSummaries.filter((i) => !i.allowlisted && i.threatCount > 0).length} external sources.`,
       action:
         banCandidates.length > 0
-          ? 'Copy or download the ready-to-run UFW, Fail2Ban, or Nginx blocklist below.'
+          ? 'Copy or download the ready-to-run UFW, Fail2Ban, or Cloudflare blocklist.'
           : 'Keep monitoring or lower Auto-Ban Score in Parameters if you want stricter blocking.',
     });
   }
@@ -294,12 +321,34 @@ function buildIncidentNarrative(
   return points.slice(0, 4);
 }
 
+export function isUrgentFinding(f: Finding): boolean {
+  return (
+    !f.allowlisted &&
+    (f.severity === 'critical' ||
+      f.impactTag === 'potential_hit' ||
+      f.impactTag === 'server_error' ||
+      f.impactTag === 'auth_compromised' ||
+      f.impactTag === 'secret_exposed' ||
+      f.category === 'cross_service_pivot')
+  );
+}
+
 /**
- * Pure end-to-end log threat analyzer. Deterministic, side-effect-free,
- * and shared identically across browser UI, Web Worker, CLI, and automated tests.
+ * Reconstructs a chronological Kill-Chain story for a single attacker IP.
  */
-export function analyzeLogs(
-  rawText: string,
+export function buildIpDossier(findings: Finding[], ip: string): Finding[] {
+  return findings
+    .filter((f) => f.sourceIp === ip)
+    .sort((a, b) => {
+      if (a.timestampMs !== null && b.timestampMs !== null && a.timestampMs !== b.timestampMs) {
+        return a.timestampMs - b.timestampMs;
+      }
+      return a.lineNumber - b.lineNumber;
+    });
+}
+
+export function analyzeLogSources(
+  sources: LogSourceInput[],
   partialConfig?: Partial<AnalysisConfig>,
   referenceYear?: number
 ): AnalysisReport {
@@ -307,7 +356,14 @@ export function analyzeLogs(
   const config = normalizeConfig(partialConfig);
   const warnings: string[] = [];
 
-  const parsed = parseLogs(rawText, config.format, config.maxInputBytes, referenceYear);
+  const parsed = parseLogSources(
+    sources,
+    config.format,
+    config.maxInputBytes,
+    referenceYear,
+    config.customMapping
+  );
+
   if (parsed.truncatedBytes) {
     warnings.push(
       `Input exceeded ${(config.maxInputBytes / (1024 * 1024)).toFixed(1)} MB limit and was safely truncated.`
@@ -315,15 +371,18 @@ export function analyzeLogs(
   }
   if (parsed.malformedLines > 0 && parsed.parsedLines === 0) {
     warnings.push(
-      'No log lines matched Nginx/Apache, SSH auth.log, UFW, or JSONL formats. Inspect unparsed lines or adjust Parser Format.'
+      'No log lines matched built-in formats. Use the Visual Format Mapper in Investigate or adjust Parser Format.'
     );
   }
 
   const ruleResult = evaluateEventRules(parsed.events, config);
   const corrResult = correlateEvents(parsed.events, config);
+  const baseFindings = [...corrResult.findings, ...ruleResult.findings];
+  const pivotFindings = detectCrossServicePivots(baseFindings, parsed.events, config);
+
   warnings.push(...ruleResult.warnings, ...corrResult.warnings);
 
-  const allFindings = [...corrResult.findings, ...ruleResult.findings];
+  const allFindings = [...pivotFindings, ...baseFindings];
   allFindings.sort((a, b) => {
     if (a.allowlisted !== b.allowlisted) return a.allowlisted ? 1 : -1;
     const sevDiff = SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity];
@@ -344,8 +403,13 @@ export function analyzeLogs(
     xss_probe: 0,
     command_injection: 0,
     ssrf_probe: 0,
+    secret_leak: 0,
+    idor_enumeration: 0,
+    auth_anomaly: 0,
+    cross_service_pivot: 0,
     scanner_probe: 0,
     rate_burst: 0,
+    statistical_anomaly: 0,
     privilege_escalation: 0,
     custom_rule: 0,
   };
@@ -357,6 +421,7 @@ export function analyzeLogs(
   let highCount = 0;
   let mediumCount = 0;
   let lowCount = 0;
+  let urgentCount = 0;
 
   for (const f of activeFindings) {
     categoryCounts[f.category]++;
@@ -364,6 +429,7 @@ export function analyzeLogs(
     else if (f.severity === 'high') highCount++;
     else if (f.severity === 'medium') mediumCount++;
     else lowCount++;
+    if (isUrgentFinding(f)) urgentCount++;
   }
 
   const ipSummaries = buildIpSummaries(parsed.events, allFindings, config);
@@ -394,6 +460,7 @@ export function analyzeLogs(
       malformedLines: parsed.malformedLines,
       allowlistedEvents,
       totalThreats: activeFindings.length,
+      urgentCount,
       criticalCount,
       highCount,
       mediumCount,
@@ -403,6 +470,7 @@ export function analyzeLogs(
       recommendedBans,
       durationMs,
       detectedFormat: parsed.detectedFormat,
+      sourceFiles: parsed.sourceFiles,
       truncatedFindings,
       verdict,
     },
@@ -415,4 +483,16 @@ export function analyzeLogs(
     configUsed: config,
     warnings,
   };
+}
+
+export function analyzeLogs(
+  rawText: string,
+  partialConfig?: Partial<AnalysisConfig>,
+  referenceYear?: number
+): AnalysisReport {
+  return analyzeLogSources(
+    [{ name: 'input.log', content: rawText }],
+    partialConfig,
+    referenceYear
+  );
 }

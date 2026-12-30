@@ -1,5 +1,5 @@
-import { analyzeLogs } from '../engine/analyzer.ts';
-import type { AnalysisConfig, AnalysisReport } from '../engine/types.ts';
+import { analyzeLogSources } from '../engine/analyzer.ts';
+import type { AnalysisConfig, AnalysisReport, LogSourceInput } from '../engine/types.ts';
 import type { WorkerRequest, WorkerResponse } from './analyzer.worker.ts';
 
 export interface StreamReadResult {
@@ -7,16 +7,57 @@ export interface StreamReadResult {
   truncated: boolean;
 }
 
-/**
- * Progressively reads a File up to `maxBytes` via ReadableStream when supported,
- * reporting percentage progress and supporting AbortSignal cancellation.
- */
 export async function readFileWithProgress(
   file: File,
   maxBytes: number,
   onProgress: (pct: number) => void,
   signal?: AbortSignal
 ): Promise<StreamReadResult> {
+  const isGzip = file.name.toLowerCase().endsWith('.gz');
+
+  if (isGzip) {
+    if (typeof DecompressionStream === 'undefined' || typeof file.stream !== 'function') {
+      throw new Error(
+        'Built-in .gz decompression is unsupported in this browser; please extract the .log file first.'
+      );
+    }
+    const stream = file.stream().pipeThrough(new DecompressionStream('gzip'));
+    const reader = stream.getReader();
+    const decoder = new TextDecoder('utf-8', { fatal: false });
+    const chunks: string[] = [];
+    let totalBytes = 0;
+    let truncated = false;
+
+    try {
+      while (true) {
+        if (signal?.aborted) {
+          await reader.cancel();
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          if (totalBytes + value.byteLength > maxBytes) {
+            const keep = value.slice(0, Math.max(0, maxBytes - totalBytes));
+            chunks.push(decoder.decode(keep, { stream: false }));
+            truncated = true;
+            await reader.cancel();
+            break;
+          }
+          totalBytes += value.byteLength;
+          chunks.push(decoder.decode(value, { stream: true }));
+          onProgress(Math.min(95, Math.round((totalBytes / maxBytes) * 100)));
+        }
+      }
+      const tail = decoder.decode();
+      if (tail) chunks.push(tail);
+      onProgress(100);
+      return { text: chunks.join(''), truncated };
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
   const targetTotal = Math.min(file.size, maxBytes);
   const truncated = file.size > maxBytes;
   const sliced = file.slice(0, targetTotal);
@@ -55,6 +96,39 @@ export async function readFileWithProgress(
   } finally {
     reader.releaseLock();
   }
+}
+
+export async function readMultipleFilesWithProgress(
+  files: File[],
+  maxBytes: number,
+  onProgress: (pct: number) => void,
+  signal?: AbortSignal
+): Promise<{ sources: LogSourceInput[]; truncated: boolean }> {
+  const sources: LogSourceInput[] = [];
+  let anyTruncated = false;
+  let remainingBudget = maxBytes;
+
+  for (let i = 0; i < files.length; i++) {
+    if (remainingBudget <= 0) {
+      anyTruncated = true;
+      break;
+    }
+    const file = files[i];
+    const res = await readFileWithProgress(
+      file,
+      remainingBudget,
+      (filePct) => {
+        const overall = Math.round(((i + filePct / 100) / files.length) * 100);
+        onProgress(overall);
+      },
+      signal
+    );
+    sources.push({ name: file.name, content: res.text });
+    remainingBudget -= res.text.length;
+    if (res.truncated) anyTruncated = true;
+  }
+
+  return { sources, truncated: anyTruncated };
 }
 
 export class LogAnalyzerClient {
@@ -99,8 +173,8 @@ export class LogAnalyzerClient {
     return this.worker;
   }
 
-  async analyze(
-    rawText: string,
+  async analyzeSources(
+    sources: LogSourceInput[],
     config: Partial<AnalysisConfig>
   ): Promise<{ report: AnalysisReport; stale: boolean }> {
     const id = this.nextId++;
@@ -108,21 +182,28 @@ export class LogAnalyzerClient {
 
     const worker = this.ensureWorker();
     if (!worker) {
-      const report = analyzeLogs(rawText, config);
+      const report = analyzeLogSources(sources, config);
       return { report, stale: id !== this.latestId };
     }
 
     try {
       const report = await new Promise<AnalysisReport>((resolve, reject) => {
         this.pending.set(id, { resolve, reject });
-        const payload: WorkerRequest = { id, rawText, config };
+        const payload: WorkerRequest = { id, sources, config };
         worker.postMessage(payload);
       });
       return { report, stale: id !== this.latestId };
     } catch {
-      const report = analyzeLogs(rawText, config);
+      const report = analyzeLogSources(sources, config);
       return { report, stale: id !== this.latestId };
     }
+  }
+
+  async analyze(
+    rawText: string,
+    config: Partial<AnalysisConfig>
+  ): Promise<{ report: AnalysisReport; stale: boolean }> {
+    return this.analyzeSources([{ name: 'input.log', content: rawText }], config);
   }
 
   dispose(): void {

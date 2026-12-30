@@ -1,5 +1,6 @@
 import type {
   AnalysisConfig,
+  CustomFormatMapping,
   CustomRule,
   IpScope,
   Severity,
@@ -14,8 +15,13 @@ export const ALL_CATEGORIES: ThreatCategory[] = [
   'xss_probe',
   'command_injection',
   'ssrf_probe',
+  'secret_leak',
+  'idor_enumeration',
+  'auth_anomaly',
+  'cross_service_pivot',
   'scanner_probe',
   'rate_burst',
+  'statistical_anomaly',
   'privilege_escalation',
   'custom_rule',
 ];
@@ -28,8 +34,13 @@ export const CATEGORY_DISPLAY_NAMES: Record<ThreatCategory, string> = {
   xss_probe: 'XSS Probe',
   command_injection: 'Command Injection / RCE',
   ssrf_probe: 'SSRF / Cloud Metadata',
+  secret_leak: 'Secret / Token Leak',
+  idor_enumeration: 'IDOR Scraping',
+  auth_anomaly: 'Auth Anomaly',
+  cross_service_pivot: 'Cross-Service Attack',
   scanner_probe: 'Scanners & Recon',
   rate_burst: 'HTTP Rate Burst',
+  statistical_anomaly: 'Zero-Day Anomaly',
   privilege_escalation: 'Privilege Escalation',
   custom_rule: 'Custom Rule',
 };
@@ -42,8 +53,13 @@ export const DEFAULT_ENABLED_RULES: Record<ThreatCategory, boolean> = {
   xss_probe: true,
   command_injection: true,
   ssrf_probe: true,
+  secret_leak: true,
+  idor_enumeration: true,
+  auth_anomaly: true,
+  cross_service_pivot: true,
   scanner_probe: true,
   rate_burst: true,
+  statistical_anomaly: true,
   privilege_escalation: true,
   custom_rule: true,
 };
@@ -64,11 +80,14 @@ export const DEFAULT_CONFIG: AnalysisConfig = {
   burstWindowSec: 10,
   scanner404Threshold: 8,
   scannerWindowSec: 60,
+  idorThreshold: 6,
   autoBanScore: 50,
   bantimeSec: 3600,
   maxInputBytes: 50 * 1024 * 1024,
   maxFindings: 2500,
   allowlistIps: ['127.0.0.1', '::1'],
+  suppressedPaths: [],
+  suppressedRuleIds: [],
   severityWeights: { ...DEFAULT_SEVERITY_WEIGHTS },
   enabledRules: { ...DEFAULT_ENABLED_RULES },
   customRules: [],
@@ -96,6 +115,7 @@ export const CONFIG_PRESETS: Record<ConfigPresetId, ConfigPreset> = {
       burstWindowSec: 10,
       scanner404Threshold: 8,
       scannerWindowSec: 60,
+      idorThreshold: 6,
       autoBanScore: 50,
       bantimeSec: 3600,
     },
@@ -112,6 +132,7 @@ export const CONFIG_PRESETS: Record<ConfigPresetId, ConfigPreset> = {
       burstWindowSec: 10,
       scanner404Threshold: 4,
       scannerWindowSec: 120,
+      idorThreshold: 4,
       autoBanScore: 30,
       bantimeSec: 86400,
     },
@@ -128,6 +149,7 @@ export const CONFIG_PRESETS: Record<ConfigPresetId, ConfigPreset> = {
       burstWindowSec: 10,
       scanner404Threshold: 20,
       scannerWindowSec: 60,
+      idorThreshold: 12,
       autoBanScore: 75,
       bantimeSec: 1800,
     },
@@ -168,18 +190,50 @@ function sanitizeCustomRule(rule: CustomRule): CustomRule {
   };
 }
 
+function sanitizeCustomMapping(m?: CustomFormatMapping): CustomFormatMapping | undefined {
+  if (!m || typeof m !== 'object') return undefined;
+  const delim =
+    m.delimiter === 'whitespace' ||
+    m.delimiter === 'comma' ||
+    m.delimiter === 'tab' ||
+    m.delimiter === 'pipe'
+      ? m.delimiter
+      : 'whitespace';
+  if (typeof m.ipIndex !== 'number' || m.ipIndex < 0 || m.ipIndex > 64) return undefined;
+  const clampOpt = (v: number | null) =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 64 ? Math.round(v) : null;
+  return {
+    delimiter: delim,
+    ipIndex: Math.round(m.ipIndex),
+    timestampIndex: clampOpt(m.timestampIndex),
+    pathIndex: clampOpt(m.pathIndex),
+    statusIndex: clampOpt(m.statusIndex),
+    userIndex: clampOpt(m.userIndex),
+    messageIndex: clampOpt(m.messageIndex),
+  };
+}
+
+const VALID_FORMATS = new Set([
+  'auto',
+  'nginx',
+  'ssh_auth',
+  'ufw',
+  'jsonl',
+  'cloudflare',
+  'aws_alb',
+  'caddy',
+  'apache_error',
+  'journald',
+  'custom_mapper',
+]);
+
 /**
  * Merges partial configuration with safe bounded defaults.
- * Prevents malformed URL/JSON overrides from breaking sliding-window math.
  */
 export function normalizeConfig(partial?: Partial<AnalysisConfig>): AnalysisConfig {
   const input = partial ?? {};
   const format =
-    input.format === 'auto' ||
-    input.format === 'nginx' ||
-    input.format === 'ssh_auth' ||
-    input.format === 'jsonl' ||
-    input.format === 'ufw'
+    typeof input.format === 'string' && VALID_FORMATS.has(input.format)
       ? input.format
       : DEFAULT_CONFIG.format;
 
@@ -193,6 +247,26 @@ export function normalizeConfig(partial?: Partial<AnalysisConfig>): AnalysisConf
         .filter((entry) => entry.length > 0 && (isValidIpLiteral(entry) || isValidIpv4Cidr(entry)))
     )
   );
+
+  const suppressedPaths = Array.isArray(input.suppressedPaths)
+    ? Array.from(
+        new Set(
+          input.suppressedPaths
+            .map((p) => String(p).trim())
+            .filter((p) => p.length > 0 && p.length <= 200)
+        )
+      )
+    : [];
+
+  const suppressedRuleIds = Array.isArray(input.suppressedRuleIds)
+    ? Array.from(
+        new Set(
+          input.suppressedRuleIds
+            .map((r) => String(r).trim())
+            .filter((r) => r.length > 0 && r.length <= 64)
+        )
+      )
+    : [];
 
   const severityWeights: Record<Severity, number> = {
     low: clampInt(input.severityWeights?.low, DEFAULT_SEVERITY_WEIGHTS.low, 1, 100),
@@ -228,21 +302,21 @@ export function normalizeConfig(partial?: Partial<AnalysisConfig>): AnalysisConf
     burstWindowSec: clampInt(input.burstWindowSec, DEFAULT_CONFIG.burstWindowSec, 1, 3600),
     scanner404Threshold: clampInt(input.scanner404Threshold, DEFAULT_CONFIG.scanner404Threshold, 2, 1000),
     scannerWindowSec: clampInt(input.scannerWindowSec, DEFAULT_CONFIG.scannerWindowSec, 5, 86400),
+    idorThreshold: clampInt(input.idorThreshold, DEFAULT_CONFIG.idorThreshold, 3, 500),
     autoBanScore: clampInt(input.autoBanScore, DEFAULT_CONFIG.autoBanScore, 1, 500),
     bantimeSec: clampInt(input.bantimeSec, DEFAULT_CONFIG.bantimeSec, 60, 2592000),
     maxInputBytes: clampInt(input.maxInputBytes, DEFAULT_CONFIG.maxInputBytes, 1024, 100 * 1024 * 1024),
     maxFindings: clampInt(input.maxFindings, DEFAULT_CONFIG.maxFindings, 50, 20000),
     allowlistIps,
+    suppressedPaths,
+    suppressedRuleIds,
     severityWeights,
     enabledRules,
     customRules,
+    customMapping: sanitizeCustomMapping(input.customMapping),
   };
 }
 
-/**
- * Validates strict IPv4 or IPv6 literal syntax so log-sourced IPs can never inject
- * shell metacharacters or config directives into exported mitigation snippets.
- */
 export function isValidIpLiteral(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > 45) return false;
@@ -285,9 +359,6 @@ export function isValidIpv4Cidr(cidr: string): boolean {
   return ipv4ToUint32(ipPart) !== null;
 }
 
-/**
- * Checks whether an IP matches an exact allowlist entry or IPv4 CIDR block.
- */
 export function isIpAllowed(ip: string, allowlist: string[]): boolean {
   const normalizedIp = ip.trim().toLowerCase();
   if (!normalizedIp) return false;
@@ -317,9 +388,15 @@ export function isIpAllowed(ip: string, allowlist: string[]): boolean {
   return false;
 }
 
-/**
- * Offline, privacy-preserving IP classification (zero network requests).
- */
+export function isPathSuppressed(path: string | undefined, suppressedPaths: string[]): boolean {
+  if (!path || suppressedPaths.length === 0) return false;
+  const clean = path.split('?')[0].toLowerCase();
+  return suppressedPaths.some((prefix) => {
+    const p = prefix.trim().toLowerCase();
+    return p.length > 0 && clean.startsWith(p);
+  });
+}
+
 export function classifyIpScope(ip: string): IpScope {
   const trimmed = ip.trim().toLowerCase();
   if (!trimmed || trimmed === 'local') return 'local';

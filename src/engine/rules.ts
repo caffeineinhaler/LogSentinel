@@ -1,4 +1,4 @@
-import { classifyIpScope, isIpAllowed } from './config.ts';
+import { classifyIpScope, isIpAllowed, isPathSuppressed } from './config.ts';
 import type {
   AnalysisConfig,
   CustomRule,
@@ -17,7 +17,7 @@ export interface DetectionRule {
   mitreId: string;
   mitreName: string;
   pattern: RegExp;
-  target: 'path' | 'userAgent' | 'message' | 'raw';
+  target: 'path' | 'userAgent' | 'message' | 'raw' | 'method';
   plainSummary: string;
   description: string;
   remediation: string;
@@ -93,6 +93,23 @@ export const BUILTIN_RULES: DetectionRule[] = [
       'Enforce IMDSv2 on cloud VMs, block outbound requests to link-local/private IPs, and allowlist target domains.',
   },
   {
+    id: 'SEC-001',
+    name: 'Credential or API Secret Exposed in Logs',
+    category: 'secret_leak',
+    severity: 'high',
+    mitreId: 'T1552.001',
+    mitreName: 'Credentials In Files / Logs',
+    pattern:
+      /(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{16,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|[?&](?:password|passwd|api_key|token|secret)=[^&\s]{4,})/i,
+    target: 'raw',
+    plainSummary:
+      'Sensitive token, API key, JWT, or password appeared inside logged traffic where anyone reading logs can see it.',
+    description:
+      'Access or application log line contains an exposed credential, token, or secret parameter.',
+    remediation:
+      'Move secrets from URL query parameters into Authorization headers or POST bodies, scrub logs, and rotate the exposed secret.',
+  },
+  {
     id: 'XSS-001',
     name: 'Reflected XSS Probe',
     category: 'xss_probe',
@@ -108,6 +125,22 @@ export const BUILTIN_RULES: DetectionRule[] = [
       'Request injects script tags or event handlers commonly used for reflected XSS probing.',
     remediation:
       'Contextual output encoding, strict Content-Security-Policy (no unsafe-inline), and HttpOnly cookies.',
+  },
+  {
+    id: 'METH-001',
+    name: 'Dangerous or Legacy HTTP Method',
+    category: 'scanner_probe',
+    severity: 'low',
+    mitreId: 'T1595',
+    mitreName: 'Active Scanning',
+    pattern: /^(?:TRACE|TRACK|CONNECT|PROPFIND|DEBUG)$/i,
+    target: 'method',
+    plainSummary:
+      'Sent a rare HTTP method (such as TRACE or CONNECT) typically used for proxy tunneling or diagnostic probing.',
+    description:
+      'HTTP request used non-standard or deprecated diagnostic/proxy verb.',
+    remediation:
+      'Reject TRACE/TRACK/CONNECT methods at the web server or load balancer.',
   },
   {
     id: 'SCAN-001',
@@ -186,15 +219,15 @@ export const STARTER_CUSTOM_RULE_TEMPLATES: CustomRule[] = [
     description: 'Flags requests probing internal Go/Python/Node profiling endpoints.',
   },
   {
-    id: 'TPL-TOKEN',
-    name: 'Bearer / API Key in Query String',
+    id: 'TPL-BACKUP',
+    name: 'Database Dump / Archive Probe',
     severity: 'high',
     score: 35,
-    pattern: '[?&](?:api_key|token|secret|password)=',
+    pattern: '\\.(?:sql|bak|tar\\.gz|zip)$',
     caseInsensitive: true,
     target: 'path',
     enabled: true,
-    description: 'Catches credentials leaked inside GET query parameters in server access logs.',
+    description: 'Catches probes searching for accidentally exposed backup archives.',
   },
 ];
 
@@ -250,6 +283,8 @@ function getTargetText(event: LogEvent, target: DetectionRule['target']): string
       return event.userAgent ?? '';
     case 'message':
       return event.message ?? event.rawLine;
+    case 'method':
+      return event.method ?? '';
     case 'raw':
       return event.decodedPath ? `${event.rawLine} ${event.decodedPath}` : event.rawLine;
   }
@@ -272,6 +307,15 @@ function evaluateHttpOutcome(
   category: ThreatCategory,
   basePlain: string
 ): { severity: Severity; score: number; impactTag: ImpactTag; plainSummary: string } {
+  if (category === 'secret_leak') {
+    return {
+      severity: baseSeverity,
+      score: baseScore,
+      impactTag: 'secret_exposed',
+      plainSummary: basePlain,
+    };
+  }
+
   const status = event.status;
   if (status === undefined) {
     return {
@@ -341,23 +385,23 @@ function evaluateHttpOutcome(
   };
 }
 
-/**
- * Evaluates stateless line-level rules (built-in + validated custom rules) on each parsed event.
- */
 export function evaluateEventRules(
   events: LogEvent[],
   config: AnalysisConfig
 ): { findings: Finding[]; warnings: string[] } {
   const { compiled: compiledCustom, warnings } = compileCustomRules(config.customRules);
+  const suppressedSet = new Set(config.suppressedRuleIds);
   const findings: Finding[] = [];
   let seq = 1;
 
   for (const event of events) {
-    const allowlisted = isIpAllowed(event.sourceIp, config.allowlistIps);
+    const suppressedByPath = isPathSuppressed(event.path, config.suppressedPaths);
+    const allowlisted = isIpAllowed(event.sourceIp, config.allowlistIps) || suppressedByPath;
     const ipScope = classifyIpScope(event.sourceIp);
 
     for (const rule of BUILTIN_RULES) {
       if (!config.enabledRules[rule.category]) continue;
+      if (suppressedSet.has(rule.id)) continue;
       const targetText = getTargetText(event, rule.target);
       if (!targetText) continue;
 
@@ -375,6 +419,7 @@ export function evaluateEventRules(
       findings.push({
         id: `F-${event.lineNumber}-${seq++}`,
         lineNumber: event.lineNumber,
+        sourceFile: event.sourceFile,
         timestampMs: event.timestampMs,
         timestampIso: event.timestampIso,
         sourceIp: event.sourceIp,
@@ -391,6 +436,7 @@ export function evaluateEventRules(
         description: rule.description,
         remediation: rule.remediation,
         matchedText: match[0],
+        requestPath: event.path,
         httpStatus: event.status,
         impactTag: outcome.impactTag,
         eventCount: 1,
@@ -401,6 +447,7 @@ export function evaluateEventRules(
 
     if (config.enabledRules.custom_rule) {
       for (const { rule, regex } of compiledCustom) {
+        if (suppressedSet.has(rule.id)) continue;
         const targetText = getTargetText(event, rule.target);
         if (!targetText) continue;
         const match = regex.exec(targetText);
@@ -417,6 +464,7 @@ export function evaluateEventRules(
         findings.push({
           id: `C-${event.lineNumber}-${seq++}`,
           lineNumber: event.lineNumber,
+          sourceFile: event.sourceFile,
           timestampMs: event.timestampMs,
           timestampIso: event.timestampIso,
           sourceIp: event.sourceIp,
@@ -433,6 +481,7 @@ export function evaluateEventRules(
           description: rule.description,
           remediation: 'Review custom rule match and adjust allowlist or WAF policy if unexpected.',
           matchedText: match[0],
+          requestPath: event.path,
           httpStatus: event.status,
           impactTag: outcome.impactTag,
           eventCount: 1,

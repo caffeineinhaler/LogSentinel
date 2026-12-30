@@ -1,6 +1,27 @@
-export type LogFormat = 'auto' | 'nginx' | 'ssh_auth' | 'jsonl' | 'ufw';
+export type LogFormat =
+  | 'auto'
+  | 'nginx'
+  | 'ssh_auth'
+  | 'ufw'
+  | 'jsonl'
+  | 'cloudflare'
+  | 'aws_alb'
+  | 'caddy'
+  | 'apache_error'
+  | 'journald'
+  | 'custom_mapper';
 
-export type ParsedLogFormat = 'nginx' | 'ssh_auth' | 'jsonl' | 'ufw';
+export type ParsedLogFormat =
+  | 'nginx'
+  | 'ssh_auth'
+  | 'ufw'
+  | 'jsonl'
+  | 'cloudflare'
+  | 'aws_alb'
+  | 'caddy'
+  | 'apache_error'
+  | 'journald'
+  | 'custom_mapper';
 
 export type Severity = 'low' | 'medium' | 'high' | 'critical';
 
@@ -12,12 +33,26 @@ export type ThreatCategory =
   | 'xss_probe'
   | 'command_injection'
   | 'ssrf_probe'
+  | 'secret_leak'
+  | 'idor_enumeration'
+  | 'auth_anomaly'
+  | 'cross_service_pivot'
   | 'scanner_probe'
   | 'rate_burst'
+  | 'statistical_anomaly'
   | 'privilege_escalation'
   | 'custom_rule';
 
-export type MitigationFormat = 'ufw' | 'fail2ban' | 'nginx' | 'iptables' | 'json';
+export type MitigationFormat =
+  | 'ufw'
+  | 'fail2ban'
+  | 'cloudflare'
+  | 'nginx'
+  | 'htaccess'
+  | 'iptables'
+  | 'remediate_sh'
+  | 'rollback_sh'
+  | 'json';
 
 export type CustomRuleTarget = 'path' | 'raw' | 'userAgent' | 'message';
 
@@ -35,6 +70,7 @@ export type ImpactTag =
   | 'potential_hit'
   | 'auth_compromised'
   | 'auth_failed'
+  | 'secret_exposed'
   | 'observed';
 
 export interface CustomRule {
@@ -49,6 +85,16 @@ export interface CustomRule {
   description: string;
 }
 
+export interface CustomFormatMapping {
+  delimiter: 'whitespace' | 'comma' | 'tab' | 'pipe';
+  ipIndex: number;
+  timestampIndex: number | null;
+  pathIndex: number | null;
+  statusIndex: number | null;
+  userIndex: number | null;
+  messageIndex: number | null;
+}
+
 export interface AnalysisConfig {
   format: LogFormat;
   bruteForceThreshold: number;
@@ -58,14 +104,18 @@ export interface AnalysisConfig {
   burstWindowSec: number;
   scanner404Threshold: number;
   scannerWindowSec: number;
+  idorThreshold: number;
   autoBanScore: number;
   bantimeSec: number;
   maxInputBytes: number;
   maxFindings: number;
   allowlistIps: string[];
+  suppressedPaths: string[];
+  suppressedRuleIds: string[];
   severityWeights: Record<Severity, number>;
   enabledRules: Record<ThreatCategory, boolean>;
   customRules: CustomRule[];
+  customMapping?: CustomFormatMapping;
 }
 
 export type SshOutcome =
@@ -75,8 +125,14 @@ export type SshOutcome =
   | 'sudo_fail'
   | 'disconnect';
 
+export interface LogSourceInput {
+  name: string;
+  content: string;
+}
+
 export interface LogEvent {
   lineNumber: number;
+  sourceFile: string;
   timestampMs: number | null;
   timestampIso: string;
   sourceIp: string;
@@ -88,6 +144,7 @@ export interface LogEvent {
   bytes?: number;
   userAgent?: string;
   username?: string;
+  authMethod?: string;
   sshOutcome?: SshOutcome;
   dstPort?: number;
   proto?: string;
@@ -99,6 +156,7 @@ export interface Finding {
   id: string;
   lineNumber: number;
   endLineNumber?: number;
+  sourceFile: string;
   timestampMs: number | null;
   timestampIso: string;
   sourceIp: string;
@@ -115,6 +173,7 @@ export interface Finding {
   description: string;
   remediation: string;
   matchedText?: string;
+  requestPath?: string;
   httpStatus?: number;
   impactTag: ImpactTag;
   eventCount: number;
@@ -125,11 +184,13 @@ export interface Finding {
 export interface IpSummary {
   ip: string;
   ipScope?: IpScope;
+  ipIntel?: string;
   totalEvents: number;
   threatCount: number;
   riskScore: number;
   maxSeverity: Severity;
   categories: ThreatCategory[];
+  sourceFiles?: string[];
   firstSeenIso: string;
   lastSeenIso: string;
   allowlisted: boolean;
@@ -150,6 +211,7 @@ export interface TimelineBucket {
 
 export interface UnparsedLineSample {
   lineNumber: number;
+  sourceFile: string;
   text: string;
 }
 
@@ -172,6 +234,7 @@ export interface AnalysisSummary {
   malformedLines: number;
   allowlistedEvents: number;
   totalThreats: number;
+  urgentCount: number;
   criticalCount: number;
   highCount: number;
   mediumCount: number;
@@ -181,6 +244,7 @@ export interface AnalysisSummary {
   recommendedBans: number;
   durationMs: number;
   detectedFormat: ParsedLogFormat | 'mixed' | 'unknown';
+  sourceFiles: string[];
   truncatedFindings: boolean;
   verdict: Verdict;
 }
