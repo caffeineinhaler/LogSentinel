@@ -17,5 +17,5 @@
     "noFallthroughCasesInSwitch": true,
     "erasableSyntaxOnly": true
   },
-  "include": ["src", "tests", "bin", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src", "server", "tests", "bin", "vite.config.ts", "vitest.config.ts"]
 }

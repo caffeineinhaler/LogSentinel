@@ -244,7 +244,7 @@ function buildIncidentNarrative(
         title: `Possible SSH Account Takeover from ${comp.sourceIp}`,
         detail: comp.plainSummary,
         action:
-          'Rotate the targeted account password/SSH keys, check active sessions (`who` / `last`), and ban the IP.',
+          'Rotate the targeted account password/SSH keys, check active sessions (who / last), and ban the IP.',
       });
     }
   }

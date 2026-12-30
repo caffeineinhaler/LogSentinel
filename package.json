@@ -11,7 +11,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc",
-    "cli": "node bin/logsentinel.ts"
+    "cli": "node bin/logsentinel.ts",
+    "agent": "node bin/logsentinel-agent.ts"
   },
   "dependencies": {
     "react": "^19.3.1",

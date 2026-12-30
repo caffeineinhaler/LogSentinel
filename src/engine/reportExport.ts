@@ -210,3 +210,122 @@ export function redactLogText(rawText: string): string {
   output = output.replace(SECRET_QUERY_RE, '$1[REDACTED_SECRET]');
   return output;
 }
+
+function stableStixUuid(kind: string, seed: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const input = `${kind}:${seed}`;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
+  }
+  const hex =
+    h1.toString(16).padStart(8, '0') +
+    h2.toString(16).padStart(8, '0') +
+    ((h1 ^ 0xa5a5a5a5) >>> 0).toString(16).padStart(8, '0') +
+    ((h2 ^ 0x5a5a5a5a) >>> 0).toString(16).padStart(8, '0');
+  return `${kind}--${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * Generates an OASIS STIX 2.1 Threat Intelligence Bundle containing Indicator,
+ * Attack-Pattern (MITRE ATT&CK), and Relationship SDOs for sharing across SIEM/SOAR tools.
+ */
+export function generateStixBundle(
+  report: AnalysisReport,
+  sourceLabel = 'LogSentinel Sensor'
+): string {
+  const nowIso = new Date().toISOString();
+  const sensorIdentityId = stableStixUuid('identity', 'logsentinel-sensor');
+  const objects: Array<Record<string, unknown>> = [
+    {
+      type: 'identity',
+      spec_version: '2.1',
+      id: sensorIdentityId,
+      created: nowIso,
+      modified: nowIso,
+      name: `LogSentinel Threat Sensor (${sourceLabel})`,
+      identity_class: 'system',
+    },
+  ];
+
+  const attackPatterns = new Map<string, string>();
+  for (const f of report.findings) {
+    if (f.allowlisted || !f.mitreId || f.mitreId === 'CUSTOM') continue;
+    if (!attackPatterns.has(f.mitreId)) {
+      const apId = stableStixUuid('attack-pattern', f.mitreId);
+      attackPatterns.set(f.mitreId, apId);
+      const mitrePath = f.mitreId.replace('.', '/');
+      objects.push({
+        type: 'attack-pattern',
+        spec_version: '2.1',
+        id: apId,
+        created: nowIso,
+        modified: nowIso,
+        name: `${f.mitreId}: ${f.mitreName}`,
+        description: f.description,
+        external_references: [
+          {
+            source_name: 'mitre-attack',
+            external_id: f.mitreId,
+            url: `https://attack.mitre.org/techniques/${mitrePath}/`,
+          },
+        ],
+      });
+    }
+  }
+
+  for (const ipSum of report.ipSummaries) {
+    if (ipSum.allowlisted || ipSum.threatCount === 0 || ipSum.ip === 'local') continue;
+    const isV6 = ipSum.ip.includes(':');
+    const indId = stableStixUuid('indicator', ipSum.ip);
+    const validFrom =
+      ipSum.firstSeenIso && ipSum.firstSeenIso !== 'Unknown' ? ipSum.firstSeenIso : nowIso;
+    objects.push({
+      type: 'indicator',
+      spec_version: '2.1',
+      id: indId,
+      created: nowIso,
+      modified: nowIso,
+      created_by_ref: sensorIdentityId,
+      name: `Hostile Source IP ${ipSum.ip} (Score ${ipSum.riskScore})`,
+      description: `Observed ${ipSum.threatCount} findings (${ipSum.categories.join(', ')}) across ${(ipSum.sourceFiles ?? ['stream.log']).join(', ')}.`,
+      indicator_types: [ipSum.recommendedBan ? 'malicious-activity' : 'anomalous-activity'],
+      pattern: isV6
+        ? `[ipv6-addr:value = '${ipSum.ip}']`
+        : `[ipv4-addr:value = '${ipSum.ip}']`,
+      pattern_type: 'stix',
+      valid_from: validFrom,
+      confidence: Math.min(100, Math.round(45 + ipSum.riskScore * 0.45)),
+    });
+
+    const relatedFindings = report.findings.filter(
+      (f) => f.sourceIp === ipSum.ip && !f.allowlisted && attackPatterns.has(f.mitreId)
+    );
+    const linkedMitres = new Set<string>();
+    for (const f of relatedFindings) {
+      if (linkedMitres.has(f.mitreId)) continue;
+      linkedMitres.add(f.mitreId);
+      const apId = attackPatterns.get(f.mitreId)!;
+      objects.push({
+        type: 'relationship',
+        spec_version: '2.1',
+        id: stableStixUuid('relationship', `${indId}->${apId}`),
+        created: nowIso,
+        modified: nowIso,
+        relationship_type: 'indicates',
+        source_ref: indId,
+        target_ref: apId,
+      });
+    }
+  }
+
+  const bundle = {
+    type: 'bundle',
+    id: stableStixUuid('bundle', `${sourceLabel}:${report.summary.totalThreats}:${report.summary.parsedLines}`),
+    objects,
+  };
+
+  return JSON.stringify(bundle, null, 2);
+}
