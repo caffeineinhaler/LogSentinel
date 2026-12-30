@@ -2,6 +2,61 @@ import { analyzeLogs } from '../engine/analyzer.ts';
 import type { AnalysisConfig, AnalysisReport } from '../engine/types.ts';
 import type { WorkerRequest, WorkerResponse } from './analyzer.worker.ts';
 
+export interface StreamReadResult {
+  text: string;
+  truncated: boolean;
+}
+
+/**
+ * Progressively reads a File up to `maxBytes` via ReadableStream when supported,
+ * reporting percentage progress and supporting AbortSignal cancellation.
+ */
+export async function readFileWithProgress(
+  file: File,
+  maxBytes: number,
+  onProgress: (pct: number) => void,
+  signal?: AbortSignal
+): Promise<StreamReadResult> {
+  const targetTotal = Math.min(file.size, maxBytes);
+  const truncated = file.size > maxBytes;
+  const sliced = file.slice(0, targetTotal);
+
+  if (typeof sliced.stream !== 'function') {
+    onProgress(50);
+    const text = await sliced.text();
+    onProgress(100);
+    return { text, truncated };
+  }
+
+  const reader = sliced.stream().getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  const chunks: string[] = [];
+  let loaded = 0;
+
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        await reader.cancel();
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        loaded += value.byteLength;
+        chunks.push(decoder.decode(value, { stream: true }));
+        const pct = targetTotal > 0 ? Math.min(99, Math.round((loaded / targetTotal) * 100)) : 99;
+        onProgress(pct);
+      }
+    }
+    const tail = decoder.decode();
+    if (tail) chunks.push(tail);
+    onProgress(100);
+    return { text: chunks.join(''), truncated };
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export class LogAnalyzerClient {
   private worker: Worker | null = null;
   private nextId = 1;
@@ -65,7 +120,6 @@ export class LogAnalyzerClient {
       });
       return { report, stale: id !== this.latestId };
     } catch {
-      // Graceful fallback if worker execution fails in restricted environment
       const report = analyzeLogs(rawText, config);
       return { report, stale: id !== this.latestId };
     }

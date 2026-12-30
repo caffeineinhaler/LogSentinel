@@ -2,23 +2,25 @@ import { readFileSync } from 'node:fs';
 import { analyzeLogs } from '../src/engine/analyzer.ts';
 import { CONFIG_PRESETS, type ConfigPresetId } from '../src/engine/config.ts';
 import { generateMitigations } from '../src/engine/mitigate.ts';
+import { generateMarkdownReport } from '../src/engine/reportExport.ts';
 import type { AnalysisConfig, LogFormat, MitigationFormat } from '../src/engine/types.ts';
 
 function printHelp(): void {
-  console.log(`LogSentinel CLI — Fast Auth & Web Log Threat Detector
+  console.log(`LogSentinel CLI — Fast Auth, Firewall & Web Log Threat Detector
 
 Usage:
   npm run cli -- <logfile> [options]
   cat /var/log/auth.log | npm run cli -- [options]
 
 Options:
-  --format <auto|nginx|ssh_auth|jsonl>      Log parser mode (default: auto)
+  --format <auto|nginx|ssh_auth|ufw|jsonl>  Log parser mode (default: auto)
   --preset <balanced|strict|relaxed>        Threshold preset (default: balanced)
   --threshold <number>                      SSH brute-force attempt threshold
   --window <seconds>                        SSH brute-force sliding window (sec)
   --allow <ip1,ip2,...>                     Comma-separated allowlist IPs/CIDRs
   --mitigate <ufw|fail2ban|nginx|iptables|json>
                                             Print generated mitigation rules
+  --markdown                                Print Executive Markdown Incident Report
   --json                                    Output full JSON analysis report
   --fail-on-threat                          Exit with code 2 if active threats found
   -h, --help                                Show help
@@ -39,6 +41,7 @@ function main(): void {
   let allowIps: string[] | undefined;
   let mitigateFormat: MitigationFormat | null = null;
   let jsonOutput = false;
+  let markdownOutput = false;
   let failOnThreat = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -61,6 +64,8 @@ function main(): void {
       mitigateFormat = args[++i] as MitigationFormat;
     } else if (arg === '--json') {
       jsonOutput = true;
+    } else if (arg === '--markdown') {
+      markdownOutput = true;
     } else if (arg === '--fail-on-threat') {
       failOnThreat = true;
     } else if (!arg.startsWith('-') && !filePath) {
@@ -97,6 +102,8 @@ function main(): void {
 
   if (jsonOutput) {
     console.log(JSON.stringify(report, null, 2));
+  } else if (markdownOutput) {
+    console.log(generateMarkdownReport(report, filePath ?? 'stdin'));
   } else {
     const s = report.summary;
     console.log(
@@ -111,7 +118,7 @@ function main(): void {
       for (const f of report.findings.slice(0, 15)) {
         const tag = f.allowlisted ? '[ALLOWLISTED]' : `[${f.severity.toUpperCase()}]`;
         console.log(
-          `  ${tag} L${f.lineNumber} | ${f.sourceIp} | ${f.ruleName} — ${f.evidence}`
+          `  ${tag} L${f.lineNumber} | ${f.sourceIp} | ${f.ruleName} (${f.mitreId}) — ${f.plainSummary}`
         );
       }
     }
